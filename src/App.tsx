@@ -67,23 +67,9 @@ const App: React.FC = () => {
               }
             />
 
-            {/* Rotas de Senhas (Sem Layout) */}
-            <Route
-              path="/totem"
-              element={
-                <PermissionGuard moduleSlug={['senhas', 'senhas-atendente', 'totem', 'recepcao']}>
-                  <Totem />
-                </PermissionGuard>
-              }
-            />
-            <Route
-              path="/painel-tv"
-              element={
-                <PermissionGuard moduleSlug={['senhas', 'senhas-atendente', 'painel-tv', 'recepcao']}>
-                  <PainelTV />
-                </PermissionGuard>
-              }
-            />
+            {/* Rotas de Senhas / TV / Totem (telas dedicadas de fila — exigem apenas sessão ativa via PrivateRoute) */}
+            <Route path="/totem" element={<Totem />} />
+            <Route path="/painel-tv" element={<PainelTV />} />
 
             {/* Rota de Pacientes Internados (Sem Layout) */}
             <Route
@@ -157,7 +143,7 @@ const App: React.FC = () => {
               <Route
                 path="/senhas-atendente"
                 element={
-                  <PermissionGuard moduleSlug={['senhas', 'senhas-atendente', 'recepcao']}>
+                  <PermissionGuard moduleSlug={['senhas', 'senhas-atendente', 'recepcao', 'centro-medico']}>
                     <PainelAtendente />
                   </PermissionGuard>
                 }
