@@ -84,6 +84,8 @@ Deno.serve(async (req: Request) => {
 
   const auth = await requireCronOrUser(req, {
     moduleSlugs: ['pronto-atendimento', 'painel-pa'],
+    allowedRoleSlugs: ['enfermagem_pa', 'tv_pa'],
+    allowedEmails: ['pa@email.com', 'tvpa@email.com'],
   });
   if (!auth.ok) {
     return new Response(JSON.stringify({ success: false, error: auth.error || 'Acesso não autorizado.' }), {

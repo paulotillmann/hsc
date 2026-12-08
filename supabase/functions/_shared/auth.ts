@@ -16,6 +16,8 @@ export interface AuthResult {
 export interface AccessOptions {
   requireAdmin?: boolean;
   moduleSlugs?: string[];
+  allowedRoleSlugs?: string[];
+  allowedEmails?: string[];
 }
 
 export function getAdminClient(): SupabaseClient {
@@ -126,7 +128,14 @@ export async function requireUserWithAccess(
     return { ok: false, status: 403, error: 'Acesso restrito a administradores.' };
   }
 
-  if (!isAdmin && options.moduleSlugs && options.moduleSlugs.length > 0) {
+  // Libera contas/roles dedicadas de terminal quando explicitamente autorizadas pela função
+  const normalizedEmail = userEmail.toLowerCase();
+  const isAllowedTerminal = Boolean(
+    (options.allowedEmails && options.allowedEmails.map((e) => e.toLowerCase()).includes(normalizedEmail)) ||
+    (options.allowedRoleSlugs && roleSlug && options.allowedRoleSlugs.map((r) => r.toLowerCase()).includes(roleSlug))
+  );
+
+  if (!isAdmin && !isAllowedTerminal && options.moduleSlugs && options.moduleSlugs.length > 0) {
     if (!profile.role_id) {
       return { ok: false, status: 403, error: 'Permissão insuficiente para este módulo.' };
     }
