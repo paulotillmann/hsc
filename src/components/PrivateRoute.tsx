@@ -31,6 +31,11 @@ const PrivateRoute: React.FC = () => {
       return <Navigate to="/pronto-atendimento" replace />;
     }
 
+    // Painel TV de Senhas do Centro Médico
+    if (userEmail === 'tvcentromedico@email.com' && location.pathname !== '/painel-tv') {
+      return <Navigate to="/painel-tv" replace />;
+    }
+
     // Painel TV do Pronto Atendimento
     if ((roleSlug === 'tv_pa' || userEmail === 'tvpa@email.com') && 
         location.pathname !== '/pronto-atendimento/tv' && 

@@ -37,12 +37,21 @@ const Login: React.FC = () => {
   // Redireciona se já estiver logado — aguarda o profile carregar para usar defaultModuleSlug
   useEffect(() => {
     if (!loading && session && profileLoaded) {
-      if (session.user.email === 'totem@email.com') {
+      const userEmail = (session.user.email || '').toLowerCase();
+      if (userEmail === 'totem@email.com') {
         navigate('/totem', { replace: true });
         return;
       }
-      if (session.user.email === 'pa@email.com') {
+      if (userEmail === 'tvcentromedico@email.com') {
+        navigate('/painel-tv', { replace: true });
+        return;
+      }
+      if (userEmail === 'pa@email.com') {
         navigate('/pronto-atendimento', { replace: true });
+        return;
+      }
+      if (userEmail === 'tvpa@email.com') {
+        navigate('/pronto-atendimento/tv', { replace: true });
         return;
       }
       if (profile?.setor_usuarios) {
