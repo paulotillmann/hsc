@@ -1,5 +1,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getCorsHeaders, handleCorsPreflight } from "../_shared/cors.ts";
+import { requireCronOrUser } from "../_shared/auth.ts";
+import { escapeHtml, isAllowedStorageUrl, isValidEmail, sanitizeHeaderValue } from "../_shared/sanitize.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -223,52 +226,23 @@ function buildEmailHtml(payload: EmailPayload): string {
 
 // ---------- Handler principal ----------
 Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      },
-    });
-  }
+  const preflight = handleCorsPreflight(req, 'POST, OPTIONS');
+  if (preflight) return preflight;
+  const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
 
-  const corsHeaders = {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  };
-
-  // --- Validação de Autorização ---
-  const authHeader = req.headers.get('Authorization') || '';
-  const token = authHeader.replace(/^Bearer\s+/i, '');
-  let isAuthorized = token === SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!isAuthorized && token) {
-    try {
-      const supabaseClient = createClient(SUPABASE_URL, Deno.env.get('SUPABASE_ANON_KEY') || '', {
-        global: { headers: { Authorization: authHeader } }
-      });
-      const { data: { user }, error: userError } = await supabaseClient.auth.getUser();
-      if (!userError && user) {
-        isAuthorized = true;
-      }
-    } catch (e) {
-      console.error('[SMTP Auth] Erro ao verificar JWT:', e);
-    }
-  }
-
-  if (!isAuthorized) {
+  const auth = await requireCronOrUser(req, {
+    moduleSlugs: ['informes', 'holerites', 'configuracoes'],
+  });
+  if (!auth.ok) {
     return new Response(
-      JSON.stringify({ error: 'Acesso não autorizado. É necessário um token de usuário válido ou chave do sistema.' }),
-      { status: 401, headers: corsHeaders }
+      JSON.stringify({ error: auth.error || 'Acesso não autorizado.' }),
+      { status: auth.status || 401, headers: corsHeaders }
     );
   }
 
   try {
     const payload: EmailPayload = await req.json();
-    const cleanRecipients = extractCleanRecipients(payload.to);
+    const cleanRecipients = extractCleanRecipients(payload.to).filter((e) => isValidEmail(e));
 
     if (cleanRecipients.length === 0) {
       return new Response(
@@ -284,12 +258,27 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    if (!payload.isTest && !isAllowedStorageUrl(payload.pdfUrl, SUPABASE_URL)) {
+      return new Response(
+        JSON.stringify({ error: 'URL do documento inválida ou fora do Storage autorizado do HSC.' }),
+        { status: 400, headers: corsHeaders }
+      );
+    }
+
     const smtp = await getSmtpConfig();
     const tipoLabel = payload.tipoDocumento === 'holerite' ? 'Holerite' : 'Informe de Rendimentos';
-    const subject = payload.isTest
-      ? 'Teste de SMTP - Sistema HSC'
-      : `${tipoLabel} - ${payload.periodoReferencia} | Hospital Santa Casa`;
-    const html = buildEmailHtml(payload);
+    const subject = sanitizeHeaderValue(
+      payload.isTest
+        ? 'Teste de SMTP - Sistema HSC'
+        : `${tipoLabel} - ${payload.periodoReferencia} | Hospital Santa Casa`
+    );
+    const safePayload: EmailPayload = {
+      ...payload,
+      nomeColaborador: escapeHtml(payload.nomeColaborador),
+      periodoReferencia: escapeHtml(payload.periodoReferencia || ''),
+      cpf: escapeHtml(payload.cpf || ''),
+    };
+    const html = buildEmailHtml(safePayload);
 
     await sendEmailViaSMTP(smtp, cleanRecipients, subject, html);
 

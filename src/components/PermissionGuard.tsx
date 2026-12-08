@@ -8,7 +8,11 @@ import { usePermissions } from '../hooks/usePermissions';
 import { PermissionKey } from '../types/permissions';
 
 interface PermissionGuardProps {
-  permission: PermissionKey;
+  permission?: PermissionKey;
+  /** Slug(s) de módulo exigido(s) (basta ter acesso a um deles ou ser admin) */
+  moduleSlug?: string | string[];
+  /** Permite contas dedicadas de terminal/TV já redirecionadas pelo PrivateRoute */
+  allowTerminal?: 'pa' | 'tv_pa' | 'posto_internacao';
   children: React.ReactNode;
   /** Conteúdo alternativo — se não fornecido, exibe tela padrão de acesso negado */
   fallback?: React.ReactNode;
@@ -36,9 +40,15 @@ const ProfileLoading: React.FC = () => (
   </div>
 );
 
-const PermissionGuard: React.FC<PermissionGuardProps> = ({ permission, children, fallback }) => {
-  const { profileLoaded } = useAuth();
-  const { can } = usePermissions();
+const PermissionGuard: React.FC<PermissionGuardProps> = ({
+  permission,
+  moduleSlug,
+  allowTerminal,
+  children,
+  fallback,
+}) => {
+  const { profileLoaded, profile, session } = useAuth();
+  const { can, canAccess, isAdmin } = usePermissions();
 
   // Aguarda o perfil ser carregado antes de julgar permissões
   // Evita exibir "Acesso Negado" durante a inicialização do auth
@@ -46,8 +56,36 @@ const PermissionGuard: React.FC<PermissionGuardProps> = ({ permission, children,
     return <ProfileLoading />;
   }
 
-  if (!can(permission)) {
+  // Bloqueio defensivo no cliente caso usuário esteja bloqueado
+  if (profile?.is_blocked) {
     return fallback ? <>{fallback}</> : <AccessDenied />;
+  }
+
+  // Libera terminais dedicados quando explicitamente autorizados para esta rota
+  if (allowTerminal) {
+    const userEmail = (session?.user?.email || profile?.email || '').toLowerCase();
+    const roleSlug = profile?.roles?.slug?.toLowerCase() || '';
+    if (allowTerminal === 'pa' && (roleSlug === 'enfermagem_pa' || userEmail === 'pa@email.com')) {
+      return <>{children}</>;
+    }
+    if (allowTerminal === 'tv_pa' && (roleSlug === 'tv_pa' || userEmail === 'tvpa@email.com')) {
+      return <>{children}</>;
+    }
+    if (allowTerminal === 'posto_internacao' && Boolean(profile?.setor_usuarios)) {
+      return <>{children}</>;
+    }
+  }
+
+  if (permission && !can(permission)) {
+    return fallback ? <>{fallback}</> : <AccessDenied />;
+  }
+
+  if (moduleSlug && !isAdmin) {
+    const slugs = Array.isArray(moduleSlug) ? moduleSlug : [moduleSlug];
+    const hasAnyModule = slugs.some((s) => canAccess(s));
+    if (!hasAnyModule) {
+      return fallback ? <>{fallback}</> : <AccessDenied />;
+    }
   }
 
   return <>{children}</>;

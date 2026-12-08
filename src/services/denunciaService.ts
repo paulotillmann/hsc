@@ -214,21 +214,10 @@ export const denunciaService = {
         timeline: data.timeline,
         anexos: data.anexos || []
       };
-    } catch (e) {
-      console.warn('[Supabase Dev] Erro ao criar no banco, salvando no localStorage:', e);
-      const local = getLocalDenuncias();
-      const novoRelato: Denuncia = {
-        ...denuncia,
-        id: 'D' + Date.now(),
-        dataSubmetida: dataAtual,
-        status: 'Pendente',
-        prioridade: 'Baixa',
-        timeline: defaultTimeline,
-        anexos: denuncia.anexos || []
-      };
-      
-      saveLocalDenuncias([novoRelato, ...local]);
-      return novoRelato;
+    } catch (e: any) {
+      // Segurança/LGPD: nunca persistir denúncias ou dados do relator em localStorage de computador compartilhado
+      console.error('[EscutaSantaCasa] Falha ao registrar denúncia no servidor:', e);
+      throw new Error(e?.message || 'Não foi possível registrar o relato no servidor. Tente novamente.');
     }
   },
 
@@ -358,17 +347,7 @@ export const denunciaService = {
 
       if (error) throw error;
     } catch (e) {
-      console.warn('[Supabase Dev] Erro ao registrar log no banco, salvando localmente:', e);
-      const localLogs = getLocalLogs();
-      const newLog: AuditLog = {
-        id: 'L' + Date.now(),
-        data: new Date().toISOString(),
-        protocolo,
-        acao,
-        usuario,
-        origem: '[IP BLINDADO POR SEGURANÇA]'
-      };
-      saveLocalLogs([newLog, ...localLogs]);
+      console.warn('[EscutaSantaCasa] Falha ao registrar log de auditoria no banco:', e);
     }
   },
 
@@ -377,37 +356,32 @@ export const denunciaService = {
    */
   async obterDenunciaPorProtocolo(protocolo: string): Promise<Denuncia | null> {
     try {
-      const { data, error } = await supabase
-        .from('denuncias')
-        .select('*')
-        .eq('protocolo', protocolo.trim().toUpperCase())
-        .single();
+      const cleanProtocolo = protocolo.trim().toUpperCase();
+      if (!cleanProtocolo) return null;
 
-      if (error) throw error;
+      // Usa RPC SECURITY DEFINER que retorna apenas status/categoria/timeline (nunca PII do relator)
+      const { data, error } = await supabase.rpc('consultar_status_denuncia_publica', {
+        p_protocolo: cleanProtocolo,
+      });
+
+      if (error || !data) return null;
 
       return {
         id: data.id,
         protocolo: data.protocolo,
         categoria: data.categoria,
         categoriaLabel: data.categoria_label,
-        descricao: data.descricao,
+        descricao: '',
         dataSubmetida: data.data_submetida,
-        dataOcorrencia: data.data_ocorrencia,
-        localOcorrencia: data.local_ocorrencia,
-        anonimo: data.anonimo,
-        nomeRelator: data.nome_relator,
-        emailRelator: data.email_relator,
-        telefoneRelator: data.telefone_relator,
-        cargoRelator: data.cargo_relator,
+        anonimo: true,
         status: data.status,
         prioridade: data.prioridade,
         timeline: data.timeline || [],
-        anexos: data.anexos || []
+        anexos: []
       };
     } catch (e) {
-      console.warn('[Supabase Dev] Erro ao obter denúncia por protocolo, usando localStorage:', e);
-      const local = getLocalDenuncias();
-      return local.find(d => d.protocolo.toUpperCase() === protocolo.trim().toUpperCase()) || null;
+      console.warn('[EscutaSantaCasa] Erro ao consultar status por protocolo:', e);
+      return null;
     }
   }
 };

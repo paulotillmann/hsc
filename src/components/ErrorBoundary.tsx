@@ -33,7 +33,6 @@ export class ErrorBoundary extends Component<Props, State> {
   public handleClearAndReset = () => {
     try {
       sessionStorage.clear();
-      localStorage.removeItem('hsc_centro_medico_consultas_cache_v1');
     } catch {}
     this.handleReset();
   };

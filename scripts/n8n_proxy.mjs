@@ -2,8 +2,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
-const n8nUrl = "https://n8n.technocode.site/mcp-server/http";
-const n8nToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4NDU4ZGEwMS01NjBkLTRhOTMtOWRiZC0zNDhiYmFlMjNmZGQiLCJpc3MiOiJuOG4iLCJhdWQiOiJtY3Atc2VydmVyLWFwaSIsImp0aSI6IjMyZWY2M2ZmLTBjNTAtNDk5YS1hYjRiLTBjYjFlMTE2ZDIyYSIsImlhdCI6MTc3NzY4ODQ1MX0.QapIc6Jnr60GsMC13jezjZpH853QGZg983Rjih3tG1k";
+const n8nUrl = process.env.N8N_MCP_URL || "https://n8n.technocode.site/mcp-server/http";
+const n8nToken = process.env.N8N_MCP_TOKEN;
+if (!n8nToken) {
+  console.error("Erro: defina a variável de ambiente N8N_MCP_TOKEN antes de executar n8n_proxy.mjs.");
+  process.exit(1);
+}
 
 async function main() {
   // Conecta ao n8n via Streamable HTTP (protocolo correto para /mcp-server/http)

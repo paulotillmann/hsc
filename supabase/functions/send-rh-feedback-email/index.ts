@@ -1,5 +1,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getCorsHeaders, handleCorsPreflight } from "../_shared/cors.ts";
+import { requireUserWithAccess } from "../_shared/auth.ts";
+import { escapeHtml, isValidEmail, sanitizeHeaderValue } from "../_shared/sanitize.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -270,28 +273,38 @@ async function sendEmailViaSMTP(
 }
 
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  };
+  const preflight = handleCorsPreflight(req, 'POST, OPTIONS');
+  if (preflight) return preflight;
+  const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
 
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
+  const auth = await requireUserWithAccess(req, { moduleSlugs: ['recrutamento-selecao'] });
+  if (!auth.ok) {
+    return new Response(JSON.stringify({ error: auth.error || 'Acesso não autorizado.' }), {
+      status: auth.status || 401,
+      headers: corsHeaders,
+    });
   }
 
   try {
     const payload: RhFeedbackPayload = await req.json();
     const toClean = (payload.to || '').trim().toLowerCase();
 
-    if (!toClean || !toClean.includes('@')) {
+    if (!isValidEmail(toClean)) {
       return new Response(JSON.stringify({ error: 'E-mail de candidato inválido.' }), { status: 400, headers: corsHeaders });
     }
 
-    const smtp = await getSmtpConfig(payload.smtpOverride);
-    const html = buildFeedbackHtml(payload);
-    await sendEmailViaSMTP(smtp, toClean, payload.subject, html);
+    // Segurança: ignora smtpOverride vindo do cliente para impedir SSRF
+    const smtp = await getSmtpConfig(undefined);
+    const safePayload: RhFeedbackPayload = {
+      ...payload,
+      to: toClean,
+      nomeCandidato: escapeHtml(payload.nomeCandidato || ''),
+      vaga: payload.vaga ? escapeHtml(payload.vaga) : payload.vaga,
+      subject: sanitizeHeaderValue(payload.subject || 'Retorno de Processo Seletivo | Santa Casa de Araguari'),
+      messageBody: escapeHtml(payload.messageBody || ''),
+    };
+    const html = buildFeedbackHtml(safePayload);
+    await sendEmailViaSMTP(smtp, toClean, safePayload.subject, html);
 
     return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
   } catch (err) {

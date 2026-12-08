@@ -155,28 +155,58 @@ export default function Visitantes() {
     listarCidadesVisitantes().then(setCidadesDisponiveis);
   }, []);
 
+  const loadDataRef = React.useRef<() => void>(() => {});
+  loadDataRef.current = () => { loadData(); };
+
+  // Busca paginada com debounce ao digitar/trocar filtros (sem recriar canal Realtime)
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
       loadData();
     }, 300);
 
+    return () => {
+      clearTimeout(delayDebounceFn);
+    };
+  }, [searchTerm, filterCidade, sortCol, sortAsc, currentPage]);
+
+  // Canal Realtime estável (montado uma única vez, nome único e debounce de 500ms)
+  useEffect(() => {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let hadDisconnect = false;
+
+    const triggerReload = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        loadDataRef.current();
+      }, 500);
+    };
+
     const channel = supabase
-      .channel('visitantes_realtime')
+      .channel(`visitantes_realtime_${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'visitantes' },
         (payload) => {
-          console.log('Alteração em visitantes recebida:', payload);
-          loadData();
+          if (import.meta.env.DEV) {
+            console.debug('[Realtime:visitantes]', payload.eventType);
+          }
+          triggerReload();
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          hadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && hadDisconnect) {
+          hadDisconnect = false;
+          triggerReload();
+        }
+      });
 
     return () => {
-      clearTimeout(delayDebounceFn);
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, [searchTerm, filterCidade, sortCol, sortAsc, currentPage]);
+  }, []);
 
   const loadData = async () => {
     setLoading(true);

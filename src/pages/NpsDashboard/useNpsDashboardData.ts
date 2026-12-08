@@ -207,26 +207,30 @@ export const useNpsDashboardData = ({
       const respondentIds = respondents.map((r) => r.id);
       const prevRespondentIds = prevRespondentsList.map((r) => r.id);
 
+      const CHUNK_SIZE = 150;
+
       let currentAnswers: any[] = [];
-      if (respondentIds.length > 0) {
+      for (let i = 0; i < respondentIds.length; i += CHUNK_SIZE) {
+        const chunk = respondentIds.slice(i, i + CHUNK_SIZE);
         const { data: ansData, error: ansError } = await supabase
           .from('pesquisa_respostas')
           .select('id, respondente_id, pergunta_id, resposta, created_at')
-          .in('respondente_id', respondentIds);
+          .in('respondente_id', chunk);
 
         if (ansError) throw ansError;
-        currentAnswers = ansData || [];
+        if (ansData) currentAnswers.push(...ansData);
       }
 
       let prevAnswers: any[] = [];
-      if (prevRespondentIds.length > 0) {
+      for (let i = 0; i < prevRespondentIds.length; i += CHUNK_SIZE) {
+        const chunk = prevRespondentIds.slice(i, i + CHUNK_SIZE);
         const { data: pAnsData } = await supabase
           .from('pesquisa_respostas')
           .select('respondente_id, pergunta_id, resposta')
           .eq('pergunta_id', 'nps_recomendacao')
-          .in('respondente_id', prevRespondentIds);
+          .in('respondente_id', chunk);
 
-        prevAnswers = pAnsData || [];
+        if (pAnsData) prevAnswers.push(...pAnsData);
       }
 
       const npsAnswers = currentAnswers.filter((a) => a.pergunta_id === 'nps_recomendacao');

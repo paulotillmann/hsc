@@ -378,9 +378,35 @@ export async function uploadHoleritePDF(
   const results: HoleriteRecord[] = [];
   const skippedPages: { page: number; reason: string; cpf?: string; nome?: string }[] = [];
 
+  // Acumuladores em lote (evita N+1 sem sobrescrever email existente com null)
+  const DB_BATCH_SIZE = 50;
+  const pendingWithEmail: Record<string, unknown>[] = [];
+  const pendingWithoutEmail: Record<string, unknown>[] = [];
+
+  const flushHoleriteBatches = async () => {
+    for (const batch of [pendingWithEmail, pendingWithoutEmail]) {
+      if (batch.length === 0) continue;
+      const chunk = batch.splice(0, batch.length);
+      const { data: savedRows, error: dbError } = await supabase
+        .from('holerites')
+        .upsert(chunk, { onConflict: 'cpf,mes_ano' })
+        .select();
+
+      if (dbError) {
+        const msg = `Erro ao salvar lote de holerites: ${dbError.message}`;
+        console.error('[Holerite]', msg);
+        throw new Error(msg);
+      }
+      if (savedRows) {
+        results.push(...(savedRows as HoleriteRecord[]));
+      }
+    }
+  };
+
   // ── Loop: 1 página = 1 colaborador ──
   for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
     if (abortSignal?.aborted) {
+      await flushHoleriteBatches();
       console.log('[Holerite] Processo abortado pelo usuário.');
       onProgress({
         stage: 'interrupted',
@@ -495,11 +521,8 @@ export async function uploadHoleritePDF(
       throw new Error(msg);
     }
 
-    // ── 5. URL pública permanente ──
-    const { data: urlData } = supabase.storage
-      .from('holerites-pdfs')
-      .getPublicUrl(storagePath);
-    const pdfUrl = urlData.publicUrl;
+    // ── 5. Salva o storagePath interno (bucket privado; leitura via Signed URL) ──
+    const pdfUrl = storagePath;
 
     // ── 6. Enriquecer e-mail via Bubble API ──
     onProgress({
@@ -528,24 +551,18 @@ export async function uploadHoleritePDF(
 
     if (emailFromBubble !== null) {
       upsertPayload.email = emailFromBubble;
+      pendingWithEmail.push(upsertPayload);
+    } else {
+      pendingWithoutEmail.push(upsertPayload);
     }
 
-    const { data: saved, error: dbError } = await supabase
-      .from('holerites')
-      .upsert(upsertPayload, { onConflict: 'cpf,mes_ano' })
-      .select()
-      .single();
-
-    if (dbError) {
-      const msg = `Erro no banco para "${nomeCompleto}": ${dbError.message}`;
-      console.error('[Holerite]', msg);
-      onProgress({ stage: 'error', current: pageNum, total: totalPages, percent: pctUpload, message: '', error: msg });
-      throw new Error(msg);
+    if (pendingWithEmail.length + pendingWithoutEmail.length >= DB_BATCH_SIZE) {
+      await flushHoleriteBatches();
     }
-
-    console.log(`[Holerite] ✓ ${nomeCompleto} salvo com id=${saved.id}`);
-    results.push(saved as HoleriteRecord);
   }
+
+  // Persiste quaisquer registros restantes do último lote
+  await flushHoleriteBatches();
 
   onProgress({
     stage: 'done',

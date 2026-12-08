@@ -450,14 +450,17 @@ export default function OrdemServicoMobile() {
   useEffect(() => {
     fetchOrders();
 
+    let hadDisconnect = false;
     const ordersChannel = supabase
-      .channel('ordem-servico-mobile-realtime')
+      .channel(`ordem-servico-mobile-realtime-${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'ordem_servico' },
         (payload) => {
-          console.log('[Realtime Mobile] Alteração na tabela ordem_servico:', payload.eventType);
-          
+          if (import.meta.env.DEV) {
+            console.debug('[Realtime Mobile] Alteração na tabela ordem_servico:', payload.eventType);
+          }
+
           const { eventType, new: newRecord, old: oldRecord } = payload;
 
           if (eventType === 'INSERT') {
@@ -469,53 +472,44 @@ export default function OrdemServicoMobile() {
           } else if (eventType === 'UPDATE') {
             const updated = newRecord as OrdemServicoItem;
             setOrders(prev => prev.map(o => o.nr_sequencia === updated.nr_sequencia ? { ...o, ...updated } : o));
-            
-            // Se a OS modificada for a selecionada, atualiza seus dados e histórico no modal
+
             if (selectedOrderRef.current && selectedOrderRef.current.nr_sequencia === updated.nr_sequencia) {
               setSelectedOrder(prev => prev ? { ...prev, ...updated } : updated);
-              refreshSelectedOrderDetails(updated);
+              if (fetchTimeoutRef.current) clearTimeout(fetchTimeoutRef.current);
+              fetchTimeoutRef.current = setTimeout(() => {
+                refreshSelectedOrderDetails(updated);
+              }, 350);
             }
           } else if (eventType === 'DELETE') {
-            const deletedSeq = (oldRecord as any).nr_sequencia;
-            setOrders(prev => prev.filter(o => o.nr_sequencia !== deletedSeq));
-            if (selectedOrderRef.current && selectedOrderRef.current.nr_sequencia === deletedSeq) {
+            const deletedId = (oldRecord as any)?.id;
+            const deletedSeq = (oldRecord as any)?.nr_sequencia;
+            setOrders(prev => prev.filter(o =>
+              deletedId ? o.id !== deletedId : o.nr_sequencia !== deletedSeq
+            ));
+            if (
+              selectedOrderRef.current &&
+              ((deletedId && selectedOrderRef.current.id === deletedId) ||
+                (deletedSeq && selectedOrderRef.current.nr_sequencia === deletedSeq))
+            ) {
               setSelectedOrder(null);
             }
           }
         }
       )
-      .subscribe();
-
-    // Inscreve no Realtime para alterações nos relatos da tabela historico_ordem_servico
-    const historyChannel = supabase
-      .channel('historico-os-mobile-realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'historico_ordem_servico' },
-        (payload) => {
-          console.log('[Realtime Mobile] Alteração na tabela historico_ordem_servico:', payload.eventType);
-          const newRecord = payload.new as any;
-          if (newRecord && newRecord.nr_sequencia) {
-            const seq = Number(newRecord.nr_sequencia);
-            setOrdersWithHistory(prev => {
-              const updatedSet = new Set(prev);
-              updatedSet.add(seq);
-              return updatedSet;
-            });
-            if (selectedOrderRef.current && selectedOrderRef.current.nr_sequencia === seq) {
-              refreshSelectedOrderDetails(selectedOrderRef.current);
-            }
-          }
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          hadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && hadDisconnect) {
+          hadDisconnect = false;
+          fetchOrders();
         }
-      )
-      .subscribe();
+      });
 
     return () => {
       if (fetchTimeoutRef.current) {
         clearTimeout(fetchTimeoutRef.current);
       }
       supabase.removeChannel(ordersChannel);
-      supabase.removeChannel(historyChannel);
     };
   }, []);
 

@@ -528,33 +528,69 @@ export default function CentroCirurgico() {
       }
     };
 
-    // Inscreve no canal Realtime do Supabase para ouvir qualquer alteração (INSERT, UPDATE, DELETE) na tabela 'cirurgias'
+    // Batching com debounce (500ms) para evitar rajadas N+1 quando o cron atualiza dezenas de cirurgias
+    const pendingIds = new Set<string>();
+    let batchTimer: ReturnType<typeof setTimeout> | null = null;
+    let hadDisconnect = false;
+
+    const flushPendingIds = async () => {
+      const ids = Array.from(pendingIds);
+      pendingIds.clear();
+      if (ids.length === 0) return;
+
+      if (ids.length > 20) {
+        fetchCirurgias();
+        return;
+      }
+
+      await Promise.all(ids.map((id) => fetchSingleCirurgia(id)));
+    };
+
+    const scheduleIdFetch = (id: string) => {
+      pendingIds.add(id);
+      if (batchTimer) clearTimeout(batchTimer);
+      batchTimer = setTimeout(() => {
+        flushPendingIds();
+      }, 500);
+    };
+
     const channel = supabase
-      .channel('cirurgias-realtime-changes')
+      .channel(`cirurgias-realtime-${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'cirurgias' },
         (payload) => {
-          console.log('[Realtime CC] Alteração detectada na tabela cirurgias:', payload.eventType);
-          
+          if (import.meta.env.DEV) {
+            console.debug('[Realtime CC] Alteração detectada na tabela cirurgias:', payload.eventType);
+          }
+
           const { eventType, new: newRecord, old: oldRecord } = payload;
-          
+
           if (eventType === 'INSERT' || eventType === 'UPDATE') {
-            const id = (newRecord as any).id;
+            const id = (newRecord as any)?.id;
             if (id) {
-              fetchSingleCirurgia(id);
+              scheduleIdFetch(String(id));
             }
           } else if (eventType === 'DELETE') {
-            const id = (oldRecord as any).id;
+            const id = (oldRecord as any)?.id;
             if (id) {
               setCirurgias(prev => prev.filter(c => c.id !== id));
             }
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          hadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && hadDisconnect) {
+          hadDisconnect = false;
+          fetchCirurgias();
+        }
+      });
 
     return () => {
+      if (batchTimer) clearTimeout(batchTimer);
+      pendingIds.clear();
       supabase.removeChannel(channel);
     };
   }, [fetchCirurgias]);

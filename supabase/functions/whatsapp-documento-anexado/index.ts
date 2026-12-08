@@ -1,12 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Content-Type': 'application/json',
-};
+import { getCorsHeaders, handleCorsPreflight } from "../_shared/cors.ts";
+import { isServiceOrCronAuthorized } from "../_shared/auth.ts";
 
 // ── 1. VALIDAÇÃO DO EVENTO ────────────────────────────────────────────────────
 function validateWebhookEvent(body: any): { isValid: boolean; solicitacaoId?: string; error?: string } {
@@ -122,22 +117,19 @@ async function sendWhatsAppMessage(
 
 // ── FLUXO PRINCIPAL ───────────────────────────────────────────────────────────
 Deno.serve(async (req: Request) => {
-  // CORS Pre-flight
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
-  }
+  const preflight = handleCorsPreflight(req, 'POST, OPTIONS');
+  if (preflight) return preflight;
+  const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
 
   const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
   const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
   const EVOLUTION_API_URL = Deno.env.get('EVOLUTION_API_URL') || '';
   const EVOLUTION_API_KEY = Deno.env.get('EVOLUTION_API_KEY') || '';
 
-  // --- Validação de Autorização ---
-  const authHeader = req.headers.get('Authorization') || '';
-  const token = authHeader.replace(/^Bearer\s+/i, '');
-  if (token !== SUPABASE_SERVICE_ROLE_KEY) {
+  // --- Validação de Autorização (constant-time: SERVICE_ROLE_KEY ou CRON_SECRET) ---
+  if (!isServiceOrCronAuthorized(req)) {
     return new Response(
-      JSON.stringify({ error: 'Acesso não autorizado. Chave do sistema (Service Role) inválida ou ausente.' }),
+      JSON.stringify({ error: 'Acesso não autorizado.' }),
       { status: 401, headers: corsHeaders }
     );
   }

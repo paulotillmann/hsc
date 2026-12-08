@@ -91,10 +91,11 @@ export const EnviarRelatorioFinanceiroModal: React.FC<EnviarRelatorioFinanceiroM
     try {
       setGerandoPrevia(true);
       const dataUri = await gerarPdfConsolidadoBase64(competencia, itens);
-      const win = window.open();
-      if (win) {
-        win.document.write(`<iframe src="${dataUri}" frameborder="0" style="border:0; top:0px; left:0px; bottom:0px; right:0px; width:100%; height:100%;" allowfullscreen></iframe>`);
-      }
+      const res = await fetch(dataUri);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
     } catch (e: any) {
       alert('Erro ao gerar prévia do PDF: ' + (e.message || 'Falha'));
     } finally {

@@ -1,5 +1,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getCorsHeaders, handleCorsPreflight } from "../_shared/cors.ts";
+import { requireCronOrUser } from "../_shared/auth.ts";
+import { isValidEmail, sanitizeHeaderValue } from "../_shared/sanitize.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -73,8 +76,11 @@ async function getSmtpConfig(): Promise<SmtpConfig> {
   const config: Record<string, string> = {};
   for (const row of data) config[row.key] = row.value;
 
-  const financeiroUser = config.smtp_financeiro_user || 'contasapagar@santacasaaraguari.org.br';
-  const financeiroPass = config.smtp_financeiro_pass || 'Santac@s@123';
+  const financeiroUser = config.smtp_financeiro_user || Deno.env.get('SMTP_FINANCEIRO_USER') || 'contasapagar@santacasaaraguari.org.br';
+  const financeiroPass = config.smtp_financeiro_pass || Deno.env.get('SMTP_FINANCEIRO_PASS') || '';
+  if (!financeiroPass) {
+    throw new Error('Senha SMTP do Financeiro não configurada (defina smtp_financeiro_pass em app_settings ou secret SMTP_FINANCEIRO_PASS).');
+  }
   const financeiroFromName = config.smtp_financeiro_from_name || 'Santa Casa de Araguari - Financeiro';
   const financeiroFromEmail = config.smtp_financeiro_from_email || financeiroUser;
 
@@ -493,54 +499,27 @@ function buildRepasseEmailHtml(payload: SendPlantaoEmailPayload): string {
 
 // ---------- Handler Deno Server ----------
 Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      },
-    });
-  }
+  const preflight = handleCorsPreflight(req, 'POST, OPTIONS');
+  if (preflight) return preflight;
+  const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
 
-  const corsHeaders = {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  };
-
-  // Validação de Autorização
-  const authHeader = req.headers.get('Authorization') || '';
-  const token = authHeader.replace(/^Bearer\s+/i, '');
-  let isAuthorized = token === SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!isAuthorized && token) {
-    try {
-      const supabaseClient = createClient(SUPABASE_URL, Deno.env.get('SUPABASE_ANON_KEY') || '', {
-        global: { headers: { Authorization: authHeader } }
-      });
-      const { data: { user }, error: userError } = await supabaseClient.auth.getUser();
-      if (!userError && user) isAuthorized = true;
-    } catch (e) {
-      console.error('[SMTP Auth] Erro ao verificar JWT:', e);
-    }
-  }
-
-  if (!isAuthorized) {
+  const auth = await requireCronOrUser(req, {
+    moduleSlugs: ['financeiro', 'plantao-medico', 'repasses-medicos', 'gestao-pendencias'],
+  });
+  if (!auth.ok) {
     return new Response(
-      JSON.stringify({ error: 'Acesso não autorizado.' }),
-      { status: 401, headers: corsHeaders }
+      JSON.stringify({ error: auth.error || 'Acesso não autorizado.' }),
+      { status: auth.status || 401, headers: corsHeaders }
     );
   }
 
   try {
     const payload: SendPlantaoEmailPayload = await req.json();
     
-    // Normalizar lista de e-mails destinatários
-    const recipients = Array.isArray(payload.to) 
-      ? payload.to.filter(e => e && e.includes('@')) 
-      : [payload.to].filter(e => e && e.includes('@'));
+    // Normalizar e validar estritamente e-mails destinatários (previne SMTP injection)
+    const recipients = (Array.isArray(payload.to) ? payload.to : [payload.to])
+      .map((e) => String(e || '').trim())
+      .filter((e) => isValidEmail(e));
 
     if (recipients.length === 0 || !payload.nomeMedico) {
       return new Response(
@@ -552,9 +531,11 @@ Deno.serve(async (req: Request) => {
     const smtp = await getSmtpConfig();
     const isRepasse = payload.tipoModulo === 'repasse';
     
-    const defaultSubject = isRepasse
-      ? `Demonstrativo de Repasse Médico - ${payload.convenio ? payload.convenio + ' - ' : ''}${payload.periodoReferencia} | Santa Casa de Araguari`
-      : `Demonstrativo de Plantões e Honorários Médicos - ${payload.periodoReferencia} | Santa Casa de Araguari`;
+    const defaultSubject = sanitizeHeaderValue(
+      isRepasse
+        ? `Demonstrativo de Repasse Médico - ${payload.convenio ? payload.convenio + ' - ' : ''}${payload.periodoReferencia} | Santa Casa de Araguari`
+        : `Demonstrativo de Plantões e Honorários Médicos - ${payload.periodoReferencia} | Santa Casa de Araguari`
+    );
       
     const subject = payload.subject || defaultSubject;
     const html = isRepasse ? buildRepasseEmailHtml(payload) : buildPlantaoEmailHtml(payload);

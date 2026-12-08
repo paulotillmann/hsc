@@ -59,10 +59,12 @@ const Topbar: React.FC = () => {
     if (root.classList.contains('dark')) {
       root.classList.remove('dark');
       root.classList.add('light');
+      try { localStorage.setItem('hsc_theme', 'light'); } catch {}
       setIsDark(false);
     } else {
       root.classList.remove('light');
       root.classList.add('dark');
+      try { localStorage.setItem('hsc_theme', 'dark'); } catch {}
       setIsDark(true);
     }
   };

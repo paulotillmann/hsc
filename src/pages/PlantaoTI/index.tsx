@@ -430,36 +430,60 @@ export default function PlantaoTI() {
     }
   }, [escalas]);
 
-  // Configurar o Supabase Realtime para escalas e ocorrências
+  // Configurar o Supabase Realtime estável para escalas e ocorrências (ref + debounce 400ms)
+  const loadEscalasRef = React.useRef(loadEscalas);
+  loadEscalasRef.current = loadEscalas;
+
   useEffect(() => {
-    console.log('[Realtime] Conectando ao canal plantao_ti_realtime...');
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let hadDisconnect = false;
+
+    const triggerReload = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        loadEscalasRef.current();
+      }, 400);
+    };
+
     const channel = supabase
-      .channel('plantao_ti_realtime')
+      .channel(`plantao_ti_realtime_${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'plantao_ti_escala' },
         (payload) => {
-          console.log('[Realtime] Mudança na tabela plantao_ti_escala recebida:', payload);
-          loadEscalas();
+          if (import.meta.env.DEV) {
+            console.debug('[Realtime] plantao_ti_escala:', payload.eventType);
+          }
+          triggerReload();
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'plantao_ti_ocorrencias' },
         (payload) => {
-          console.log('[Realtime] Mudança na tabela plantao_ti_ocorrencias recebida:', payload);
-          loadEscalas();
+          if (import.meta.env.DEV) {
+            console.debug('[Realtime] plantao_ti_ocorrencias:', payload.eventType);
+          }
+          triggerReload();
         }
       )
       .subscribe((status) => {
-        console.log('[Realtime] Status da inscrição:', status);
+        if (import.meta.env.DEV) {
+          console.debug('[Realtime] plantao_ti status:', status);
+        }
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          hadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && hadDisconnect) {
+          hadDisconnect = false;
+          triggerReload();
+        }
       });
 
     return () => {
-      console.log('[Realtime] Removendo canal plantao_ti_realtime...');
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, [loadEscalas]);
+  }, []);
 
   // ── Navegação do calendário ────────────────────────────────────────────────
   const handlePrevMonth = () => {

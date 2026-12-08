@@ -3,6 +3,7 @@
 // através da Edge Function `send-document-email`
 
 import { supabase } from '../lib/supabase';
+import { getSignedStorageUrl } from '../lib/storageUrl';
 
 interface SendDocumentEmailParams {
   to: string;
@@ -24,8 +25,17 @@ interface SendEmailResult {
  */
 export async function sendDocumentEmail(params: SendDocumentEmailParams): Promise<SendEmailResult> {
   try {
+    let resolvedPdfUrl = params.pdfUrl;
+    if (params.pdfUrl && params.pdfUrl !== '#') {
+      const bucket = params.tipoDocumento === 'informe' ? 'informes-pdfs' : 'holerites-pdfs';
+      const signed = await getSignedStorageUrl(bucket, params.pdfUrl, 60 * 60 * 24 * 7);
+      if (signed) {
+        resolvedPdfUrl = signed;
+      }
+    }
+
     const { data, error } = await supabase.functions.invoke('send-document-email', {
-      body: params,
+      body: { ...params, pdfUrl: resolvedPdfUrl },
     });
 
     if (error) {

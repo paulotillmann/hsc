@@ -58,8 +58,7 @@ export interface SyncProgress {
 // ─────────────────────────────────────────────────────────────────────────────
 // Bubble API config
 // ─────────────────────────────────────────────────────────────────────────────
-const BUBBLE_BASE = 'https://hsc.santacasaaraguari.org.br/version-test/api/1.1/obj';
-const BUBBLE_TOKEN = '3f3f85633f29b79f6b95dcc04a1988d6';
+// Bubble API intermediada pela Edge Function autenticada `bubble-proxy`
 const BUBBLE_LIMIT = 50; // reduzido para não dar timeout (Failed to fetch)
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -264,23 +263,24 @@ interface BubbleVisitantePage {
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function fetchBubblePage(cursor: number, reverseOrder: boolean = false, retries = 10): Promise<BubbleVisitantePage> {
-  const sortParams = reverseOrder ? '&sort_field=Created%20Date&descending=true' : '';
-  const url = `${BUBBLE_BASE}/HSC_Visitante?cursor=${cursor}&limit=${BUBBLE_LIMIT}${sortParams}`;
-  
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${BUBBLE_TOKEN}`,
-          Accept: 'application/json',
+      const { data, error: fnError } = await supabase.functions.invoke('bubble-proxy', {
+        body: {
+          tableName: 'HSC_Visitante',
+          tokenScope: 'recepcao',
+          cursor,
+          limit: BUBBLE_LIMIT,
+          sortField: reverseOrder ? 'Created Date' : undefined,
+          descending: reverseOrder,
         },
       });
-      if (!res.ok) throw new Error(`Bubble API erro ${res.status}`);
-      const json = await res.json();
+      if (fnError) throw new Error(fnError.message);
+      if (data?.error) throw new Error(data.error);
       return {
-        count: json.response.count ?? 0,
-        remaining: json.response.remaining ?? 0,
-        results: json.response.results ?? [],
+        count: data?.count ?? 0,
+        remaining: data?.remaining ?? 0,
+        results: data?.results ?? [],
       };
     } catch (err: any) {
       console.warn(`[Sync] Tentativa ${attempt} falhou no cursor ${cursor}:`, err);

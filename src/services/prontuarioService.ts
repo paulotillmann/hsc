@@ -696,11 +696,8 @@ export async function disponibilizarDocumento(
 
     if (storageError) throw storageError;
 
-    const { data: urlData } = supabase.storage
-      .from('prontuarios-pdfs')
-      .getPublicUrl(storagePath);
-      
-    pdfUrl = urlData.publicUrl;
+    // Bucket privado: armazena storagePath interno; visualização via Signed URL
+    pdfUrl = storagePath;
   } catch (storageErr: any) {
     console.warn('[Supabase Dev] Falha no upload ao storage, gerando mock URL:', storageErr);
     // Cria uma URL fictícia ou uma objectURL temporária para o local
@@ -883,11 +880,8 @@ export async function atualizarSolicitacaoCompleta(
 
       if (storageError) throw storageError;
 
-      const { data: urlData } = supabase.storage
-        .from('prontuarios-pdfs')
-        .getPublicUrl(storagePath);
-        
-      pdfUrl = urlData.publicUrl;
+      // Bucket privado: armazena storagePath interno; visualização via Signed URL
+      pdfUrl = storagePath;
       pdfName = arquivoPDF.name;
     } catch (storageErr: any) {
       console.warn('[Supabase Dev] Falha no upload ao storage, gerando mock URL:', storageErr);

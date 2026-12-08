@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <link rel="icon" type="image/png" href="/favicon_hsc_bordeaux_solid.png" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hospital Santa Casa de Araguari - React Starter</title>
+  <title>Portal HSC — Hospital Santa Casa de Araguari</title>
   <!-- Incluindo a fonte Inter do Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -16,14 +16,20 @@
   <div id="root"></div>
   <script type="module" src="/src/index.tsx"></script>
 
-  <!-- Script mínimo para checar ou definir Dark Mode pela preferência do SO inicialmente -->
+  <!-- Script mínimo para aplicar tema salvo em localStorage ou preferência do SO sem flash -->
   <script>
-    // Verifica a preferência e as classes
-    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    if (prefersDark) {
-      document.documentElement.classList.add('dark');
-      document.documentElement.classList.remove('light');
-    }
+    try {
+      const savedTheme = localStorage.getItem('hsc_theme');
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const useDark = savedTheme ? savedTheme === 'dark' : prefersDark;
+      if (useDark) {
+        document.documentElement.classList.add('dark');
+        document.documentElement.classList.remove('light');
+      } else {
+        document.documentElement.classList.add('light');
+        document.documentElement.classList.remove('dark');
+      }
+    } catch (_) {}
   </script>
 </body>
 

@@ -156,14 +156,23 @@ export default function PainelTVPA() {
     fetchPacientes();
     runSync();
 
+    // runSync já chama fetchPacientes() internamente — elimina chamada duplicada em paralelo
     const interval = setInterval(() => {
       runSync();
-      fetchPacientes();
     }, SYNC_INTERVAL_MS);
+
+    let pacientesDebounce: ReturnType<typeof setTimeout> | null = null;
+    let hadDisconnect = false;
+    const scheduleFetchPacientes = () => {
+      if (pacientesDebounce) clearTimeout(pacientesDebounce);
+      pacientesDebounce = setTimeout(() => {
+        fetchPacientes();
+      }, 800);
+    };
 
     // Subscrição a tempo real das configurações na app_settings
     const settingsSub = supabase
-      .channel('pa_tv_settings_changes')
+      .channel(`pa_tv_settings_${crypto.randomUUID()}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, (payload) => {
         if (payload.new && 'key' in payload.new) {
           const key = (payload.new as any).key;
@@ -176,16 +185,24 @@ export default function PainelTVPA() {
       })
       .subscribe();
 
-    // Subscrição a tempo real de pacientes
+    // Subscrição a tempo real de pacientes (com debounce 800ms e resync pós-reconexão para TV 24/7)
     const pacientesSub = supabase
-      .channel('pa_pacientes_tv_changes')
+      .channel(`pa_pacientes_tv_${crypto.randomUUID()}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pacientes_pronto_atendimento' }, () => {
-        fetchPacientes();
+        scheduleFetchPacientes();
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          hadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && hadDisconnect) {
+          hadDisconnect = false;
+          scheduleFetchPacientes();
+        }
+      });
 
     return () => {
       clearInterval(interval);
+      if (pacientesDebounce) clearTimeout(pacientesDebounce);
       supabase.removeChannel(settingsSub);
       supabase.removeChannel(pacientesSub);
     };

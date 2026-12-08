@@ -1,14 +1,21 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { getCorsHeaders, handleCorsPreflight } from "../_shared/cors.ts";
+import { requireCronOrUser } from "../_shared/auth.ts";
 
 Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+  const preflight = handleCorsPreflight(req, 'POST, OPTIONS');
+  if (preflight) return preflight;
+  const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
+
+  const auth = await requireCronOrUser(req, {
+    moduleSlugs: ['pacientes-internados', 'internacao'],
+  });
+  if (!auth.ok) {
+    return new Response(JSON.stringify({ error: auth.error || 'Acesso não autorizado.' }), {
+      headers: corsHeaders,
+      status: auth.status || 401,
+    });
   }
 
   try {
@@ -130,8 +137,8 @@ Deno.serve(async (req: Request) => {
   } catch (error: any) {
     console.error("Erro geral na funcao:", error.message);
     return new Response(JSON.stringify({ error: error.message }), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      status: 200,
+      headers: corsHeaders,
+      status: 500,
     });
   }
 });

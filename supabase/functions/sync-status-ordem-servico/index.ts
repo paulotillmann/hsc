@@ -1,5 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getCorsHeaders, handleCorsPreflight } from "../_shared/cors.ts";
+import { requireCronOrUser } from "../_shared/auth.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -67,13 +69,6 @@ interface DBOrdemServico {
   nr_grupo_planej: number | null;
 }
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Content-Type': 'application/json',
-};
-
 // Função para remover tags HTML e decodificar entidades HTML comuns
 function cleanHTML(html: string | null): string {
   if (!html) return '';
@@ -94,30 +89,22 @@ function cleanHTML(html: string | null): string {
 }
 
 Deno.serve(async (req: Request) => {
-  // Trata requisição OPTIONS para CORS pre-flight
-  if (req.method === 'OPTIONS') {
-    return new Response(null, {
+  const preflight = handleCorsPreflight(req, 'POST, OPTIONS');
+  if (preflight) return preflight;
+  const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
+
+  const auth = await requireCronOrUser(req, {
+    moduleSlugs: ['ordem-servico', 'ordem-servico-mobile'],
+  });
+  if (!auth.ok) {
+    return new Response(JSON.stringify({ success: false, error: auth.error || 'Acesso não autorizado.' }), {
+      status: auth.status || 401,
       headers: corsHeaders,
     });
   }
 
   try {
-    let reqBody: any = null;
-    try {
-      reqBody = await req.json();
-    } catch (e) {
-      // Ignora erro se não houver body JSON
-    }
-
-    if (reqBody && reqBody.action === 'inspect_os' && reqBody.nr_sequencia) {
-      const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
-      const targetSeq = Number(reqBody.nr_sequencia);
-      const { data: osData } = await supabase.from('ordem_servico').select('*').eq('nr_sequencia', targetSeq);
-      const { data: histData } = await supabase.from('historico_ordem_servico').select('*').eq('nr_sequencia', targetSeq).order('dt_historico', { ascending: false }).order('created_at', { ascending: false });
-      return new Response(JSON.stringify({ success: true, osData, histData }), { status: 200, headers: corsHeaders });
-    }
-
-
+    // Segurança: action 'inspect_os' removida (bypass de RLS)
     console.log('[Sync Status OS] Iniciando reconciliação de status de Ordens de Serviço...');
 
     // 1. Consultar webhook do n8n (novo webhook para verificar status)

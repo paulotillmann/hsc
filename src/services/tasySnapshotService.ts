@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { getSignedStorageUrl } from '../lib/storageUrl';
 
 export interface SlotSnapshot {
   diaMes: string;
@@ -43,7 +44,7 @@ export const tasySnapshotService = {
     try {
       const { data, error } = await supabase
         .from('tasy_snapshots_diarios')
-        .select('*')
+        .select('id, data_referencia, total_conectados, pico_quantidade, pico_horario, percentual_ocupacao, media_tempo_formatada, media_tempo_minutos, historico_slots, image_url, created_at, updated_at')
         .order('data_referencia', { ascending: false })
         .limit(limit);
 
@@ -52,7 +53,15 @@ export const tasySnapshotService = {
         return [];
       }
 
-      return (data || []) as TasyDailySnapshot[];
+      const rows = (data || []) as TasyDailySnapshot[];
+      return await Promise.all(
+        rows.map(async (row) => ({
+          ...row,
+          image_url: row.image_url
+            ? await getSignedStorageUrl('tasy-snapshots', row.image_url, 300)
+            : null,
+        }))
+      );
     } catch (err: any) {
       console.error('[tasySnapshotService] Erro ao listar snapshots:', err);
       return [];
@@ -75,7 +84,14 @@ export const tasySnapshotService = {
         return null;
       }
 
-      return data as TasyDailySnapshot | null;
+      if (!data) return null;
+      const snapshot = data as TasyDailySnapshot;
+      return {
+        ...snapshot,
+        image_url: snapshot.image_url
+          ? await getSignedStorageUrl('tasy-snapshots', snapshot.image_url, 300)
+          : null,
+      };
     } catch (err: any) {
       console.error('[tasySnapshotService] Erro inesperado ao obter snapshot:', err);
       return null;
@@ -155,20 +171,12 @@ export const tasySnapshotService = {
         return null;
       }
 
-      const { data: publicUrlData } = supabase.storage
-        .from('tasy-snapshots')
-        .getPublicUrl(filePath);
+      await supabase
+        .from('tasy_snapshots_diarios')
+        .update({ image_url: filePath, updated_at: new Date().toISOString() })
+        .eq('data_referencia', dataReferencia);
 
-      const publicUrl = publicUrlData?.publicUrl || null;
-
-      if (publicUrl) {
-        await supabase
-          .from('tasy_snapshots_diarios')
-          .update({ image_url: publicUrl, updated_at: new Date().toISOString() })
-          .eq('data_referencia', dataReferencia);
-      }
-
-      return publicUrl;
+      return await getSignedStorageUrl('tasy-snapshots', filePath, 300);
     } catch (err) {
       console.error('[tasySnapshotService] Erro ao fazer upload de print:', err);
       return null;

@@ -7,6 +7,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../contexts/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
+import { openPrivateStorageFile } from '../lib/storageUrl';
 import {
   fetchHolerites,
   uploadHoleritePDF,
@@ -95,7 +96,7 @@ const Holerites: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  // permissions?.can_view_all é um booleano primitivo — referência estável
+    // permissions?.can_view_all é um booleano primitivo — referência estável
   }, [filterMesAno, permissions?.can_view_all, profile?.cpf]);
 
   useEffect(() => { loadData(); }, [loadData]);
@@ -132,12 +133,12 @@ const Holerites: React.FC = () => {
 
   useEffect(() => { setCurrentPage(1); }, [filter, sortDirection, sortField, filterMesAno]);
 
-  const totalPages    = Math.ceil(filteredData.length / itemsPerPage) || 1;
+  const totalPages = Math.ceil(filteredData.length / itemsPerPage) || 1;
   const paginatedData = filteredData.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
   const maxVisible = 5;
   let startPage = Math.max(1, currentPage - Math.floor(maxVisible / 2));
-  let endPage   = startPage + maxVisible - 1;
+  let endPage = startPage + maxVisible - 1;
   if (endPage > totalPages) { endPage = totalPages; startPage = Math.max(1, endPage - maxVisible + 1); }
   const visiblePages = Array.from({ length: endPage - startPage + 1 }, (_, i) => startPage + i);
 
@@ -198,10 +199,10 @@ const Holerites: React.FC = () => {
   const startSync = async () => {
     const controller = new AbortController();
     abortSyncRef.current = controller;
-    
+
     // Passa todos os dados do mês/ano selecionado para a sincronização
     await syncEmailsWithN8n(data, setSyncProgress, controller.signal);
-    
+
     // Atualiza os dados locais depois que terminar, se precisar refletir na tela
     loadData();
   };
@@ -352,9 +353,9 @@ const Holerites: React.FC = () => {
                     className="flex items-center gap-2 hover:text-foreground transition-colors outline-none uppercase font-semibold"
                   >
                     Nome Completo
-                    {sortField === 'nome_completo' && sortDirection === 'asc'  && <ArrowUp   className="w-4 h-4" />}
+                    {sortField === 'nome_completo' && sortDirection === 'asc' && <ArrowUp className="w-4 h-4" />}
                     {sortField === 'nome_completo' && sortDirection === 'desc' && <ArrowDown className="w-4 h-4" />}
-                    {(sortField !== 'nome_completo' || sortDirection === null)   && <ArrowUpDown className="w-4 h-4 opacity-50" />}
+                    {(sortField !== 'nome_completo' || sortDirection === null) && <ArrowUpDown className="w-4 h-4 opacity-50" />}
                   </button>
                 </th>
                 <th className="px-6 py-4 font-semibold w-56">E-mail</th>
@@ -366,9 +367,9 @@ const Holerites: React.FC = () => {
                     className="w-full flex justify-end items-center gap-2 hover:text-foreground transition-colors outline-none uppercase font-semibold"
                   >
                     Total Líquido
-                    {sortField === 'total_liquido' && sortDirection === 'asc'  && <ArrowUp   className="w-4 h-4" />}
+                    {sortField === 'total_liquido' && sortDirection === 'asc' && <ArrowUp className="w-4 h-4" />}
                     {sortField === 'total_liquido' && sortDirection === 'desc' && <ArrowDown className="w-4 h-4" />}
-                    {(sortField !== 'total_liquido' || sortDirection === null)   && <ArrowUpDown className="w-4 h-4 opacity-50" />}
+                    {(sortField !== 'total_liquido' || sortDirection === null) && <ArrowUpDown className="w-4 h-4 opacity-50" />}
                   </button>
                 </th>
                 <th className="px-6 py-4 font-semibold w-44">Último E-mail</th>
@@ -428,14 +429,13 @@ const Holerites: React.FC = () => {
                       )}
                     </td>
                     <td className="px-6 py-4 text-right flex justify-end gap-2">
-                      <a
-                        href={colab.pdf_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground transition-colors text-sm font-medium"
+                      <button
+                        type="button"
+                        onClick={() => openPrivateStorageFile('holerites-pdfs', colab.pdf_url)}
+                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground transition-colors text-sm font-medium cursor-pointer"
                       >
                         <FileText className="h-4 w-4" />Abrir
-                      </a>
+                      </button>
                       {can('can_send_email') && (
                         <button
                           disabled={!colab.email || sendingEmailId === colab.id}
@@ -513,11 +513,10 @@ const Holerites: React.FC = () => {
                   <button
                     key={page}
                     onClick={() => setCurrentPage(page)}
-                    className={`w-9 h-8 flex items-center justify-center text-sm border rounded-md transition-colors ${
-                      currentPage === page
+                    className={`w-9 h-8 flex items-center justify-center text-sm border rounded-md transition-colors ${currentPage === page
                         ? 'bg-primary text-primary-foreground border-primary shadow-sm font-bold'
                         : 'bg-card hover:bg-muted text-foreground'
-                    }`}
+                      }`}
                   >
                     {page}
                   </button>
@@ -594,9 +593,8 @@ const Holerites: React.FC = () => {
               )}
 
               {/* Área de Drop */}
-              <div className={`border-2 border-dashed rounded-xl p-10 flex flex-col items-center justify-center text-center transition-colors ${
-                uploadProgress?.stage === 'error' ? 'border-red-500/50 bg-red-500/5' : 'border-border hover:border-primary/50 hover:bg-primary/5'
-              }`}>
+              <div className={`border-2 border-dashed rounded-xl p-10 flex flex-col items-center justify-center text-center transition-colors ${uploadProgress?.stage === 'error' ? 'border-red-500/50 bg-red-500/5' : 'border-border hover:border-primary/50 hover:bg-primary/5'
+                }`}>
                 {/* IDLE / ERROR */}
                 {(!uploadProgress || uploadProgress.stage === 'error') && (
                   <>
@@ -875,11 +873,10 @@ const Holerites: React.FC = () => {
             initial={{ opacity: 0, y: 40 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 40 }}
-            className={`fixed bottom-6 right-6 z-50 flex items-center gap-3 px-5 py-3 rounded-lg shadow-lg border text-sm font-medium ${
-              emailToast.type === 'success'
+            className={`fixed bottom-6 right-6 z-50 flex items-center gap-3 px-5 py-3 rounded-lg shadow-lg border text-sm font-medium ${emailToast.type === 'success'
                 ? 'bg-green-50 border-green-200 text-green-700 dark:bg-green-500/10 dark:border-green-500/20 dark:text-green-400'
                 : 'bg-red-50 border-red-200 text-red-700 dark:bg-red-500/10 dark:border-red-500/20 dark:text-red-400'
-            }`}
+              }`}
           >
             {emailToast.type === 'success' ? <CheckCircle2 className="h-5 w-5" /> : <AlertCircle className="h-5 w-5" />}
             {emailToast.message}

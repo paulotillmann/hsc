@@ -1,5 +1,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getCorsHeaders, handleCorsPreflight } from "../_shared/cors.ts";
+import { requireCronOrUser } from "../_shared/auth.ts";
+import { isValidEmail, sanitizeHeaderValue } from "../_shared/sanitize.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -198,46 +201,17 @@ async function sendEmailViaSMTP(
 
 // ---------- Handler principal ----------
 Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      },
-    });
-  }
+  const preflight = handleCorsPreflight(req, 'POST, OPTIONS');
+  if (preflight) return preflight;
+  const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
 
-  const corsHeaders = {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  };
-
-  // --- Validação de Autorização ---
-  const authHeader = req.headers.get('Authorization') || '';
-  const token = authHeader.replace(/^Bearer\s+/i, '');
-  let isAuthorized = token === SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!isAuthorized && token) {
-    try {
-      const supabaseClient = createClient(SUPABASE_URL, Deno.env.get('SUPABASE_ANON_KEY') || '', {
-        global: { headers: { Authorization: authHeader } }
-      });
-      const { data: { user }, error: userError } = await supabaseClient.auth.getUser();
-      if (!userError && user) {
-        isAuthorized = true;
-      }
-    } catch (e) {
-      console.error('[NPS SMTP Auth] Erro ao verificar JWT:', e);
-    }
-  }
-
-  if (!isAuthorized) {
+  const auth = await requireCronOrUser(req, {
+    moduleSlugs: ['nps', 'nps-dashboard', 'qualidade'],
+  });
+  if (!auth.ok) {
     return new Response(
-      JSON.stringify({ error: 'Acesso não autorizado. É necessário estar autenticado no sistema.' }),
-      { status: 401, headers: corsHeaders }
+      JSON.stringify({ error: auth.error || 'Acesso não autorizado.' }),
+      { status: auth.status || 401, headers: corsHeaders }
     );
   }
 
@@ -251,7 +225,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const cleanRecipients = extractCleanRecipients(payload.to);
+    const cleanRecipients = extractCleanRecipients(payload.to).filter((e) => isValidEmail(e));
     if (cleanRecipients.length === 0) {
       return new Response(
         JSON.stringify({ error: `E-mail de destino inválido ou vazio: "${payload.to}". Forneça pelo menos um e-mail válido.` }),
@@ -260,8 +234,8 @@ Deno.serve(async (req: Request) => {
     }
 
     const smtp = await getSmtpConfig();
-    const periodo = payload.periodoReferencia || 'Período Selecionado';
-    const subject = payload.subject || `Relatório de Indicadores NPS (${periodo}) | Hospital Santa Casa`;
+    const periodo = sanitizeHeaderValue(payload.periodoReferencia || 'Período Selecionado');
+    const subject = sanitizeHeaderValue(payload.subject || `Relatório de Indicadores NPS (${periodo}) | Hospital Santa Casa`);
 
     await sendEmailViaSMTP(smtp, cleanRecipients, subject, payload.html);
 

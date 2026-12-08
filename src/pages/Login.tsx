@@ -151,38 +151,14 @@ const Login: React.FC = () => {
       setError('As senhas não coincidem.');
       return;
     }
-    if (regPassword.length < 6) {
-      setError('A senha deve ter no mínimo 6 caracteres.');
+    if (regPassword.length < 10 || !/[A-Za-z]/.test(regPassword) || !/\d/.test(regPassword)) {
+      setError('A senha deve ter no mínimo 10 caracteres, contendo pelo menos letras e números.');
       return;
     }
 
     setIsSubmitting(true);
-    let finalAvatarUrl: string | undefined = undefined;
-
-    if (avatarFile) {
-      try {
-        const fileExt = avatarFile.name.split('.').pop();
-        const fileName = `${crypto.randomUUID()}.${fileExt}`;
-        const filePath = `${fileName}`;
-
-        const { error: uploadError } = await supabase.storage
-          .from('avatars')
-          .upload(filePath, avatarFile);
-
-        if (!uploadError) {
-          const { data: urlData } = supabase.storage
-            .from('avatars')
-            .getPublicUrl(filePath);
-          finalAvatarUrl = urlData.publicUrl;
-        } else {
-          console.error("Erro no upload do avatar:", uploadError);
-        }
-      } catch (err) {
-        console.error("Erro interno no upload do avatar:", err);
-      }
-    }
-
-    const { error: signUpError } = await signUp(regEmail.trim(), regPassword, regName.trim(), regPhone.trim(), finalAvatarUrl);
+    // Segurança: upload de avatar só é permitido após autenticação na tela /perfil (nunca anonimamente)
+    const { error: signUpError } = await signUp(regEmail.trim(), regPassword, regName.trim(), regPhone.trim());
     setIsSubmitting(false);
 
     if (signUpError) {

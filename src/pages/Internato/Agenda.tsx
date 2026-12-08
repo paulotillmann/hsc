@@ -393,25 +393,47 @@ export default function InternatoAgenda() {
     loadDropdowns();
   }, [loadDropdowns]);
 
-  // Realtime
+  // Realtime estável (usa ref para não recriar canal ao navegar de mês + debounce 400ms)
+  const loadAgendaRef = React.useRef(loadAgenda);
+  loadAgendaRef.current = loadAgenda;
+
   useEffect(() => {
-    console.log('[Realtime] Conectando ao canal internato_agenda_realtime...');
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let hadDisconnect = false;
+
+    const triggerReload = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        loadAgendaRef.current();
+      }, 400);
+    };
+
     const channel = supabase
-      .channel('internato_agenda_realtime')
+      .channel(`internato_agenda_realtime_${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'internato_agenda' },
         (payload) => {
-          console.log('[Realtime] Alteração na tabela internato_agenda:', payload);
-          loadAgenda();
+          if (import.meta.env.DEV) {
+            console.debug('[Realtime] internato_agenda:', payload.eventType);
+          }
+          triggerReload();
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          hadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && hadDisconnect) {
+          hadDisconnect = false;
+          triggerReload();
+        }
+      });
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, [loadAgenda]);
+  }, []);
 
   // Mapeamento dos dias no grid
   const slotsCalendario = useMemo(() => {

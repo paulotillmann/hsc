@@ -1,11 +1,11 @@
 // src/contexts/AuthContext.tsx
 // Contexto global de autenticação via Supabase Auth com suporte a RBAC dinâmico
 
-import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { Session, User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { Permissions, Role, Module } from '../types/permissions';
-import { fetchActiveUsers, sendUserHeartbeat, OnlineUser } from '../services/settingsService';
+import { fetchActiveUsers, OnlineUser } from '../services/settingsService';
 
 export type { OnlineUser };
 
@@ -447,10 +447,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    // 1. Envia heartbeat inicial ao logar/carregar perfil
-    sendUserHeartbeat(user.id);
-
-    // 2. Inscreve em canal leve de BROADCAST PURO (Zero presence, zero mensagens contínuas)
+    // Heartbeat já é disparado por SessionTimeoutManager (evita chamada duplicada no login)
+    // Inscreve em canal leve de BROADCAST PURO (Zero presence, zero mensagens contínuas)
     // Só consome mensagem se algum admin explicitamente disparar FORCE_LOGOUT
     const channel = supabase.channel('global-user-events');
     broadcastChannelRef.current = channel;
@@ -472,31 +470,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         broadcastChannelRef.current = null;
       }
     };
-  }, [user?.id, profileLoaded, signOut]);
+  }, [user?.id, profileLoaded, Boolean(profile), signOut]);
 
   const terminateUserSessions = async (userIds: string[]) => {
     if (userIds.length === 0) return;
 
-    // 1. Dispara broadcast para forçar logout remoto imediato
-    if (broadcastChannelRef.current) {
-      await broadcastChannelRef.current.send({
-        type: 'broadcast',
-        event: 'FORCE_LOGOUT',
-        payload: { targetUserIds: userIds },
-      });
+    // 1. Revoga sessões no servidor via Edge Function autenticada (somente admin)
+    const { error: fnError } = await supabase.functions.invoke('force-logout-user', {
+      body: { targetUserIds: userIds },
+    });
+
+    if (fnError) {
+      console.error('[AuthContext] Erro ao encerrar sessões remotamente:', fnError.message);
+      throw new Error(fnError.message || 'Falha ao encerrar sessões.');
     }
 
-    // 2. Limpa last_seen_at no banco para sair imediatamente da lista de ativos
-    try {
-      await supabase
-        .from('profiles')
-        .update({ last_seen_at: null })
-        .in('id', userIds);
-    } catch (err: any) {
-      console.warn('[AuthContext] Erro ao limpar last_seen_at dos usuários desconectados:', err.message);
-    }
-
-    // 3. Atualiza estado local
+    // 2. Atualiza estado local
     setActiveUsers(prev => prev.filter(u => !userIds.includes(u.id)));
 
     // Se o próprio usuário atual estiver na lista
@@ -520,7 +509,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { error: 'Erro ao realizar login. Tente novamente.' };
     }
 
-    // Check if user is blocked (envelopado com segurança)
+    // Check if user is blocked (fail-closed: se falhar leitura do perfil, não libera sessão)
     if (data?.user) {
       try {
         const { data: profile, error: profileError } = await supabase
@@ -528,15 +517,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           .select('is_blocked')
           .eq('id', data.user.id)
           .single();
-          
-        if (profileError) {
-          console.error('[AuthContext] Erro ao verificar bloqueio de usuário:', profileError.message);
-        } else if (profile?.is_blocked) {
+
+        if (profileError || !profile) {
+          console.error('[AuthContext] Erro ao verificar bloqueio de usuário:', profileError?.message);
+          await supabase.auth.signOut();
+          return { error: 'Não foi possível validar o status da sua conta. Tente novamente.' };
+        }
+        if (profile.is_blocked) {
           await supabase.auth.signOut();
           return { error: 'Usuário bloqueado. Você está impedido de usar o sistema.' };
         }
       } catch (err) {
         console.error('[AuthContext] Exceção ao verificar bloqueio no signIn:', err);
+        await supabase.auth.signOut();
+        return { error: 'Não foi possível validar o status da sua conta. Tente novamente.' };
       }
     }
 
@@ -562,10 +556,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     if (error) {
-      if (error.message.includes('User already registered')) {
-        return { error: 'E-mail já cadastrado no sistema.' };
-      }
-      return { error: 'Erro ao realizar cadastro. Verifique os dados e tente novamente.' };
+      // Mensagem genérica para evitar enumeração de e-mails cadastrados
+      return { error: 'Não foi possível concluir o cadastro. Verifique os dados informados e tente novamente.' };
     }
 
     return { error: null };
@@ -576,10 +568,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       redirectTo: `${window.location.origin}/update-password`,
     });
     if (error) {
-      if (error.message.includes('User not found')) {
-        return { error: 'E-mail não encontrado.' };
-      }
-      return { error: 'Erro ao enviar e-mail de recuperação. Tente novamente.' };
+      // Mensagem genérica para evitar enumeração de e-mails cadastrados
+      return { error: 'Não foi possível processar a solicitação de recuperação. Tente novamente em instantes.' };
     }
     return { error: null };
   };
@@ -599,31 +589,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const isSuperEmail = Boolean(
-    profile?.email &&
-    [
-      'jessica.araujo@santacasaaraguari.org.br',
-      'talysson.resende@santacasaaraguari.org.br',
-      'bruno.lima@santacasaaraguari.org.br',
-      'jhon.silva@santacasaaraguari.org.br'
-    ].includes(profile.email.toLowerCase())
-  );
   const isAdmin = Boolean(
     profile?.role === 'admin' ||
     profile?.role === 'Administrador' ||
     profile?.roles?.slug === 'admin' ||
     profile?.roles?.name?.toLowerCase().includes('administrador') ||
-    permissions?.can_config === true ||
-    isSuperEmail
+    permissions?.can_config === true
   );
   const defaultModuleSlug = profile?.default_module_slug ?? null;
 
-  return (
-    <AuthContext.Provider value={{
+  const contextValue = useMemo(
+    () => ({
       session, user, profile, permissions, userModules, loading, profileLoaded,
       defaultModuleSlug, activeUsers, refreshActiveUsers, terminateUserSessions,
       signIn, signUp, signOut, resetPassword, updatePassword, refreshProfile, isAdmin,
-    }}>
+    }),
+    [
+      session, user, profile, permissions, userModules, loading, profileLoaded,
+      defaultModuleSlug, activeUsers, refreshActiveUsers, signOut, isAdmin,
+    ]
+  );
+
+  return (
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

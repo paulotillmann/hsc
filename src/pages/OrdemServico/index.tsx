@@ -413,12 +413,16 @@ export default function OrdemServico() {
       const pageSize = 1000;
       let hasMore = true;
 
+      const currentYear = new Date().getFullYear();
+      const yearStart = `${currentYear}-01-01T00:00:00Z`;
+      const yearEnd = `${currentYear}-12-31T23:59:59.999Z`;
+
       while (hasMore) {
         const { data, error: dbError } = await supabase
           .from('ordem_servico')
           .select('*, historico_ordem_servico(nr_sequencia)')
-          .gte('dt_ordem_servico', '2026-01-01T00:00:00Z')
-          .lte('dt_ordem_servico', '2026-12-31T23:59:59.999Z')
+          .gte('dt_ordem_servico', yearStart)
+          .lte('dt_ordem_servico', yearEnd)
           .order('dt_ordem_servico', { ascending: false })
           .range(page * pageSize, (page + 1) * pageSize - 1);
 
@@ -549,15 +553,18 @@ export default function OrdemServico() {
     fetchOrders();
     refreshActiveUsers();
 
-    // Inscreve no Realtime para alterações nas ordens de serviço
+    // Inscreve no Realtime para alterações nas ordens de serviço (canal único + resync após reconexão)
+    let hadDisconnect = false;
     const ordersChannel = supabase
-      .channel('ordem-servico-realtime-changes')
+      .channel(`ordem-servico-realtime-${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'ordem_servico' },
         (payload) => {
-          console.log('[Realtime] Alteração na tabela ordem_servico:', payload.eventType);
-          
+          if (import.meta.env.DEV) {
+            console.debug('[Realtime] Alteração na tabela ordem_servico:', payload.eventType);
+          }
+
           const { eventType, new: newRecord, old: oldRecord } = payload;
 
           if (eventType === 'INSERT') {
@@ -569,53 +576,46 @@ export default function OrdemServico() {
           } else if (eventType === 'UPDATE') {
             const updated = newRecord as OrdemServicoItem;
             setOrders(prev => prev.map(o => o.nr_sequencia === updated.nr_sequencia ? { ...o, ...updated } : o));
-            
-            // Se a OS modificada for a selecionada, atualiza seus dados e histórico no modal
+
+            // Debounce na atualização de detalhes/histórico do modal aberto
             if (selectedOrderRef.current && selectedOrderRef.current.nr_sequencia === updated.nr_sequencia) {
               setSelectedOrder(prev => prev ? { ...prev, ...updated } : updated);
-              refreshSelectedOrderDetails(updated);
+              if (fetchTimeoutRef.current) clearTimeout(fetchTimeoutRef.current);
+              fetchTimeoutRef.current = setTimeout(() => {
+                refreshSelectedOrderDetails(updated);
+              }, 350);
             }
           } else if (eventType === 'DELETE') {
-            const deletedSeq = (oldRecord as any).nr_sequencia;
-            setOrders(prev => prev.filter(o => o.nr_sequencia !== deletedSeq));
-            if (selectedOrderRef.current && selectedOrderRef.current.nr_sequencia === deletedSeq) {
+            // Sem REPLICA IDENTITY FULL, payload.old traz apenas a PK `id`
+            const deletedId = (oldRecord as any)?.id;
+            const deletedSeq = (oldRecord as any)?.nr_sequencia;
+            setOrders(prev => prev.filter(o =>
+              deletedId ? o.id !== deletedId : o.nr_sequencia !== deletedSeq
+            ));
+            if (
+              selectedOrderRef.current &&
+              ((deletedId && selectedOrderRef.current.id === deletedId) ||
+                (deletedSeq && selectedOrderRef.current.nr_sequencia === deletedSeq))
+            ) {
               setSelectedOrder(null);
             }
           }
         }
       )
-      .subscribe();
-
-    // Inscreve no Realtime para alterações nos relatos da tabela historico_ordem_servico
-    const historyChannel = supabase
-      .channel('historico-os-realtime-changes')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'historico_ordem_servico' },
-        (payload) => {
-          console.log('[Realtime] Alteração na tabela historico_ordem_servico:', payload.eventType);
-          const newRecord = payload.new as any;
-          if (newRecord && newRecord.nr_sequencia) {
-            const seq = Number(newRecord.nr_sequencia);
-            setOrdersWithHistory(prev => {
-              const updatedSet = new Set(prev);
-              updatedSet.add(seq);
-              return updatedSet;
-            });
-            if (selectedOrderRef.current && selectedOrderRef.current.nr_sequencia === seq) {
-              refreshSelectedOrderDetails(selectedOrderRef.current);
-            }
-          }
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          hadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && hadDisconnect) {
+          hadDisconnect = false;
+          fetchOrders();
         }
-      )
-      .subscribe();
+      });
 
     return () => {
       if (fetchTimeoutRef.current) {
         clearTimeout(fetchTimeoutRef.current);
       }
       supabase.removeChannel(ordersChannel);
-      supabase.removeChannel(historyChannel);
     };
   }, []);
 

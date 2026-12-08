@@ -77,12 +77,7 @@
   }
 }
 
-/* Reduz proporcionalmente a escala geral do sistema em telas menores */
-@media (max-width: 1366px) {
-  html {
-    font-size: 80% !important;
-  }
-}
+/* Escala tipográfica mantida em 100% (16px) para conformidade WCAG 1.4.4 em notebooks e mobile */
 
 @layer utilities {
   .scrollbar-hide {

@@ -1,5 +1,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getCorsHeaders, handleCorsPreflight } from "../_shared/cors.ts";
+import { requireUserWithAccess } from "../_shared/auth.ts";
+import { isAllowedMailHost, isAllowedMailPort, sanitizeHeaderValue } from "../_shared/sanitize.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -128,26 +131,27 @@ function extractVagaFromSubject(subject: string): string {
 }
 
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  };
+  const preflight = handleCorsPreflight(req, 'POST, OPTIONS');
+  if (preflight) return preflight;
+  const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
 
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
+  const auth = await requireUserWithAccess(req, { moduleSlugs: ['recrutamento-selecao'] });
+  if (!auth.ok) {
+    return new Response(JSON.stringify({ success: false, error: auth.error || 'Acesso não autorizado.' }), {
+      status: auth.status || 401,
+      headers: corsHeaders,
+    });
   }
 
   try {
     const payload: ImapSyncPayload = await req.json();
     const host = (payload.imapHost || payload.imap_host || '').trim();
     const port = Number(payload.imapPort || payload.imap_port || 993);
-    const user = (payload.imapUser || payload.imap_user || '').trim();
+    const user = sanitizeHeaderValue(payload.imapUser || payload.imap_user || '');
     const pass = payload.imapPass ?? payload.imap_pass ?? '';
     const secure = payload.imapSecure || payload.imap_secure || (port === 993 ? 'ssl' : 'tls');
     const useTls = secure !== 'none' && (port === 993 || secure === 'ssl');
-    const mailbox = payload.mailbox || 'INBOX';
+    const mailbox = sanitizeHeaderValue(payload.mailbox || 'INBOX').replace(/"/g, '');
     const rawKeywords = payload.keywords || payload.palavras_chave;
     const keywords = (rawKeywords && rawKeywords.length > 0)
       ? rawKeywords
@@ -158,6 +162,16 @@ Deno.serve(async (req: Request) => {
         JSON.stringify({
           success: false,
           error: 'Informe o Host IMAP, E-mail e Senha nas configurações de leitura de e-mail.',
+        }),
+        { status: 400, headers: corsHeaders }
+      );
+    }
+
+    if (!isAllowedMailHost(host) || !isAllowedMailPort(port)) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: 'Host ou porta IMAP não permitidos.',
         }),
         { status: 400, headers: corsHeaders }
       );
@@ -181,9 +195,10 @@ Deno.serve(async (req: Request) => {
       throw new Error(`Servidor IMAP não respondeu corretamente: ${greeting.slice(0, 120)}`);
     }
 
-    // Autenticação LOGIN
-    const escapedPass = pass.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const loginResp = await sendImapCommand(writer, reader, 'A001', `LOGIN "${user}" "${escapedPass}"`);
+    // Autenticação LOGIN (sanitizado contra IMAP injection)
+    const escapedUser = user.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const escapedPass = String(pass).replace(/[\r\n\0]+/g, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const loginResp = await sendImapCommand(writer, reader, 'A001', `LOGIN "${escapedUser}" "${escapedPass}"`);
     if (!/A001\s+OK/i.test(loginResp)) {
       throw new Error('Falha na autenticação IMAP. Verifique o e-mail e a senha informados.');
     }

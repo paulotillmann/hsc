@@ -27,32 +27,52 @@ const PainelAtendente: React.FC = () => {
   };
 
   useEffect(() => {
-    carregarDados();
+    carregarDados(true);
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let hadDisconnect = false;
+    const scheduleReload = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        carregarDados(false);
+      }, 400);
+    };
 
     const subscription = supabase
-      .channel('senhas_atendente')
+      .channel(`senhas_atendente_${crypto.randomUUID()}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'senhas' }, () => {
-        carregarDados();
+        scheduleReload();
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          hadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && hadDisconnect) {
+          hadDisconnect = false;
+          scheduleReload();
+        }
+      });
 
     return () => {
-      subscription.unsubscribe();
+      if (debounceTimer) clearTimeout(debounceTimer);
+      supabase.removeChannel(subscription);
     };
   }, []);
 
-  const carregarDados = async () => {
+  const carregarDados = async (includeConfig = false) => {
     try {
       const pFila = await senhaService.listarFila();
       const pHistorico = await senhaService.listarHistorico(pageRef.current, itemsPerPage);
-      const pConfig = await senhaService.obterConfiguracaoTV();
 
       setFila(pFila);
       setHistorico(pHistorico.data);
       setTotalCount(pHistorico.count);
-      if (pConfig) {
-        setConfigTV(pConfig);
-        setVideoUrl(pConfig.youtube_url);
+
+      if (includeConfig) {
+        const pConfig = await senhaService.obterConfiguracaoTV();
+        if (pConfig) {
+          setConfigTV(pConfig);
+          setVideoUrl(pConfig.youtube_url);
+        }
       }
     } catch (error) {
       console.error('Erro ao carregar dados', error);

@@ -53,3 +53,6 @@ scratch_read_pdf.*
 por.traineddata
 public/holerites/
 public/curriculos/
+public/informes/colaboradores.json
+scripts/*.csv
+*.csv

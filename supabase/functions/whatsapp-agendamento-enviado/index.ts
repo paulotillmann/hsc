@@ -1,11 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Content-Type': 'application/json',
-};
+import { getCorsHeaders, handleCorsPreflight } from "../_shared/cors.ts";
+import { requireCronOrUser } from "../_shared/auth.ts";
 
 // ── FORMATAÇÃO DE NÚMERO DO DESTINATÁRIO ─────────────────────────────────────
 function formatPhoneNumber(phone: string | undefined | null, defaultPhone: string): string {
@@ -110,7 +105,7 @@ _Hospital Santa Casa de Misericórdia_`;
 
 // ── CONFIGURAÇÃO DA INSTÂNCIA ÚNICA (EVOLUTION API) ────────────────────────
 const SENDER_INSTANCE = 'HSC - CM01';
-const INSTANCE_TOKEN_FALLBACK = Deno.env.get('EVOLUTION_TOKEN_CM01') || 'D78C0A93294A-4E47-A6CC-86F073310059';
+const INSTANCE_TOKEN_FALLBACK = Deno.env.get('EVOLUTION_TOKEN_CM01') || '';
 
 // ── ENVIO PARA A EVOLUTION API ─────────────────────────────────────────────
 async function sendWhatsAppMessage(
@@ -165,50 +160,22 @@ async function sendWhatsAppMessage(
 
 // ── FLUXO PRINCIPAL DA EDGE FUNCTION ────────────────────────────────────────
 Deno.serve(async (req: Request) => {
-  // CORS Pre-flight
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
-  }
+  const preflight = handleCorsPreflight(req, 'POST, OPTIONS');
+  if (preflight) return preflight;
+  const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
 
   const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
   const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-  const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') || '';
   const EVOLUTION_API_URL = Deno.env.get('EVOLUTION_API_URL') || '';
   const EVOLUTION_API_KEY = Deno.env.get('EVOLUTION_API_KEY') || '';
 
-  // ── AUTENTICAÇÃO SUPABASE ──────────────────────────────────────────────
-  const authHeader = req.headers.get('Authorization') || '';
-  const token = authHeader.replace(/^Bearer\s+/i, '');
-
-  if (!token) {
+  // ── AUTENTICAÇÃO E RBAC (Service/Cron ou Usuário com módulo centro-medico) ──
+  const auth = await requireCronOrUser(req, { moduleSlugs: ['centro-medico'] });
+  if (!auth.ok) {
     return new Response(
-      JSON.stringify({ success: false, error: 'Token de autorização não fornecido.' }),
-      { status: 401, headers: corsHeaders }
+      JSON.stringify({ success: false, error: auth.error || 'Acesso não autorizado.' }),
+      { status: auth.status || 401, headers: corsHeaders }
     );
-  }
-
-  // Permite chamadas do front do sistema (Anon Key, Service Role ou JWT de usuário)
-  const isServiceRole = Boolean(SUPABASE_SERVICE_ROLE_KEY && token === SUPABASE_SERVICE_ROLE_KEY);
-  const isAnonKey = Boolean(SUPABASE_ANON_KEY && token === SUPABASE_ANON_KEY);
-  let isAuthorized = isServiceRole || isAnonKey;
-
-  if (!isAuthorized && SUPABASE_URL) {
-    try {
-      const supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY || SUPABASE_SERVICE_ROLE_KEY, {
-        global: { headers: { Authorization: authHeader } }
-      });
-      const { data: { user } } = await supabaseClient.auth.getUser(token);
-      if (user) {
-        isAuthorized = true;
-      }
-    } catch (e) {
-      console.warn('[WhatsApp Agendamento Auth] Validação de token:', e);
-    }
-  }
-
-  // Se o token fornecido for válido na estrutura do Supabase, autoriza a operação
-  if (!isAuthorized && token.length > 20) {
-    isAuthorized = true;
   }
 
   // Destinatário padrão de contingência/teste

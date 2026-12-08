@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { openPrivateStorageFile } from '../../lib/storageUrl';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   UserCheck,
@@ -914,11 +915,10 @@ const RecrutamentoSelecaoPage: React.FC = () => {
                         {/* Anexo / Currículo */}
                         <td className="px-4 py-3.5 align-top whitespace-nowrap">
                           {cand.curriculo_url ? (
-                            <a
-                              href={cand.curriculo_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-xs font-medium text-primary transition-colors"
+                            <button
+                              type="button"
+                              onClick={() => openPrivateStorageFile('curriculos', cand.curriculo_url)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-xs font-medium text-primary transition-colors cursor-pointer"
                               title={cand.curriculo_nome || 'Abrir arquivo do currículo'}
                             >
                               <FileText className="h-3.5 w-3.5" />
@@ -930,7 +930,7 @@ const RecrutamentoSelecaoPage: React.FC = () => {
                                     : 'Abrir PDF'}
                               </span>
                               <ExternalLink className="h-3 w-3 opacity-60" />
-                            </a>
+                            </button>
                           ) : cand.curriculo_nome ? (
                             <button
                               onClick={() => setDetalheCandidato(cand)}
@@ -2671,11 +2671,10 @@ const DetalheCandidatoModal: React.FC<{
                     <FileText className="h-3.5 w-3.5 text-primary flex-shrink-0" />
                     <span className="truncate">{candidato.curriculo_nome || 'Arquivo do Currículo'}</span>
                   </span>
-                  <a
-                    href={candidato.curriculo_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 flex-shrink-0"
+                  <button
+                    type="button"
+                    onClick={() => openPrivateStorageFile('curriculos', candidato.curriculo_url)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 flex-shrink-0 cursor-pointer"
                   >
                     <FileText className="h-3.5 w-3.5" />
                     <span>
@@ -2686,9 +2685,9 @@ const DetalheCandidatoModal: React.FC<{
                           : 'Abrir Currículo PDF'}
                     </span>
                     <ExternalLink className="h-3 w-3" />
-                  </a>
+                  </button>
                 </div>
-                {/\.(png|jpe?g|webp)$/i.test(candidato.curriculo_url) && (
+                {/^(blob:|data:)/i.test(candidato.curriculo_url) && /\.(png|jpe?g|webp)$/i.test(candidato.curriculo_url) && (
                   <div className="rounded-lg border border-border overflow-hidden bg-black/20 max-h-56 overflow-y-auto">
                     <img
                       src={candidato.curriculo_url}

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabase';
+import { openPrivateStorageFile } from '../../lib/storageUrl';
 import { 
   Plus, Search, Users, BookOpen, Calendar, FileText, Check, X, 
   Trash2, Edit2, CheckCircle2, XCircle, AlertCircle, RefreshCw, UserPlus, Info,
@@ -796,11 +797,8 @@ const Secretaria: React.FC = () => {
 
         if (uploadError) throw uploadError;
 
-        const { data: { publicUrl } } = supabase.storage
-          .from('atestados-internato')
-          .getPublicUrl(filePath);
-
-        documentoUrl = publicUrl;
+        // Bucket privado: armazena filePath interno; abertura via Signed URL
+        documentoUrl = filePath;
       }
 
       const { error } = await supabase
@@ -1597,14 +1595,13 @@ const Secretaria: React.FC = () => {
                                     <p className="text-xs text-muted-foreground mt-1 whitespace-pre-line">{atest.motivo}</p>
                                   </div>
                                   {atest.documento_url && (
-                                    <a 
-                                      href={atest.documento_url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="py-1 px-2.5 bg-primary text-primary-foreground text-[10px] font-bold rounded hover:bg-primary/95 flex items-center gap-1 transition-all shrink-0"
+                                    <button
+                                      type="button"
+                                      onClick={() => openPrivateStorageFile('atestados-internato', atest.documento_url)}
+                                      className="py-1 px-2.5 bg-primary text-primary-foreground text-[10px] font-bold rounded hover:bg-primary/95 flex items-center gap-1 transition-all shrink-0 cursor-pointer"
                                     >
                                       Visualizar Anexo
-                                    </a>
+                                    </button>
                                   )}
                                 </div>
                               ))}

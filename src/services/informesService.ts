@@ -160,9 +160,35 @@ export async function uploadInformePDF(
   const results: InformeRecord[] = [];
   let skippedCount = 0;
 
+  // Acumuladores em lote (elimina N+1 roundtrips ao banco)
+  const DB_BATCH_SIZE = 50;
+  const pendingWithEmail: Record<string, unknown>[] = [];
+  const pendingWithoutEmail: Record<string, unknown>[] = [];
+
+  const flushInformeBatches = async () => {
+    for (const batch of [pendingWithEmail, pendingWithoutEmail]) {
+      if (batch.length === 0) continue;
+      const chunk = batch.splice(0, batch.length);
+      const { data: savedRows, error: dbError } = await supabase
+        .from('informes')
+        .insert(chunk)
+        .select();
+
+      if (dbError) {
+        const msg = `Erro ao salvar lote de informes: ${dbError.message}`;
+        console.error('[Upload]', msg);
+        throw new Error(msg);
+      }
+      if (savedRows) {
+        results.push(...(savedRows as InformeRecord[]));
+      }
+    }
+  };
+
   // ── 2. Iterar de 2 em 2 páginas ──
   for (let startPage = 1; startPage <= totalPages; startPage += 2) {
     if (abortSignal?.aborted) {
+      await flushInformeBatches();
       console.log('[Upload] Processo abortado pelo usuário.');
       onProgress({
         stage: 'interrupted',
@@ -245,12 +271,8 @@ export async function uploadInformePDF(
       throw new Error(msg);
     }
 
-    // ── 5. URL pública permanente ──
-    const { data: urlData } = supabase.storage
-      .from('informes-pdfs')
-      .getPublicUrl(storagePath);
-    const pdfUrl = urlData.publicUrl;
-    console.log(`[Upload] URL pública: ${pdfUrl}`);
+    // ── 5. Salva o storagePath interno (bucket privado; leitura via Signed URL) ──
+    const pdfUrl = storagePath;
 
     // ── 6. Enriquecer e-mail via API do Bubble (usando CPF como chave) ──
     onProgress({
@@ -278,31 +300,25 @@ export async function uploadInformePDF(
       uploaded_by:    uploadedBy,
     };
 
-    // Só sobrescreve o e-mail se o Bubble retornou um valor válido
+    // Só inclui email se o Bubble retornou valor válido
     if (emailFromBubble !== null) {
       upsertPayload.email = emailFromBubble;
-    }
-
-    const { data: saved, error: dbError } = await supabase
-      .from('informes')
-      .insert(upsertPayload)
-      .select()
-      .single();
-
-    if (dbError) {
-      const msg = `Erro no banco para "${nomeCompleto}": ${dbError.message}`;
-      console.error('[Upload]', msg);
-      onProgress({ stage: 'error', current: colabIndex, total: totalColabs, percent: pctUpload, message: '', error: msg });
-      throw new Error(msg);
+      pendingWithEmail.push(upsertPayload);
+    } else {
+      pendingWithoutEmail.push(upsertPayload);
     }
 
     // Adiciona ao set de CPFs/nomes para evitar duplicatas dentro do próprio PDF
     existingCpfs.add(cleanCpf);
     existingNames.add(upperName);
 
-    console.log(`[Upload] ✓ ${nomeCompleto} salvo com id=${saved.id}`);
-    results.push(saved as InformeRecord);
+    if (pendingWithEmail.length + pendingWithoutEmail.length >= DB_BATCH_SIZE) {
+      await flushInformeBatches();
+    }
   }
+
+  // Persiste o último lote pendente
+  await flushInformeBatches();
 
   const skippedMsg = skippedCount > 0 ? ` ${skippedCount} duplicata(s) ignorada(s).` : '';
   onProgress({

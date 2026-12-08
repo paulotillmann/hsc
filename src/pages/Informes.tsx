@@ -15,6 +15,7 @@ import {
   SyncEmailsProgress,
 } from '../services/informesService';
 import { sendDocumentEmail } from '../services/emailService';
+import { openPrivateStorageFile } from '../lib/storageUrl';
 
 // ─────────────────────────────────────────────────────────────
 // ANO ATUAL + RANGE DE SELEÇÃO
@@ -525,14 +526,13 @@ const Informes: React.FC = () => {
                       )}
                     </td>
                     <td className="px-6 py-4 text-right flex justify-end gap-2">
-                      <a
-                        href={colab.pdf_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground transition-colors text-sm font-medium"
+                      <button
+                        type="button"
+                        onClick={() => openPrivateStorageFile('informes-pdfs', colab.pdf_url)}
+                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground transition-colors text-sm font-medium cursor-pointer"
                       >
                         <FileText className="h-4 w-4" />Abrir
-                      </a>
+                      </button>
                       {can('can_send_email') && (
                         <button
                           disabled={!colab.email || sendingEmailId === colab.id}

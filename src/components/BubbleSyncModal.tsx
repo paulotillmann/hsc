@@ -26,8 +26,8 @@ const PHASE_LABELS: Record<Phase, string> = {
   ocupacao_dia_setor_leito: 'Ocupação Dia / Leito',
 };
 
-const BUBBLE_BASE = 'https://hsc.santacasaaraguari.org.br/version-test/api/1.1/obj';
-const BUBBLE_TOKEN = '6cef9c22a917ef1a16aff85793284e7b';
+// Sincronização Bubble intermediada pela Edge Function autenticada `bubble-proxy`
+// (nenhum token privado da Bubble fica exposto no navegador)
 
 export function BubbleSyncModal({ isOpen, onClose, onSuccess }: BubbleSyncModalProps) {
   const [loading, setLoading] = useState(false);
@@ -108,15 +108,29 @@ export function BubbleSyncModal({ isOpen, onClose, onSuccess }: BubbleSyncModalP
   }
 
   async function fetchBubblePage(tableName: string, cursor: number, constraintsStr: string = '', limit: number = 100) {
-    const url = `${BUBBLE_BASE}/${tableName}?cursor=${cursor}&limit=${limit}${constraintsStr}`;
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { 'Authorization': `Bearer ${BUBBLE_TOKEN}`, 'Content-Type': 'application/json' }
+    let parsedConstraints: any[] | undefined = undefined;
+    if (constraintsStr) {
+      const raw = constraintsStr.replace(/^&constraints=/, '');
+      try {
+        parsedConstraints = JSON.parse(decodeURIComponent(raw));
+      } catch {
+        parsedConstraints = undefined;
+      }
+    }
+
+    const { data, error: fnError } = await supabase.functions.invoke('bubble-proxy', {
+      body: {
+        tableName,
+        tokenScope: 'sync',
+        cursor,
+        limit,
+        constraints: parsedConstraints,
+      },
     });
-    if (!response.ok) throw new Error(`Erro API Bubble (${tableName}): ${response.status}`);
-    const data = await response.json();
-    if (!data.response?.results) throw new Error(`Resposta inesperada da API (${tableName}).`);
-    return { results: data.response.results as any[], remaining: data.response.remaining as number };
+    if (fnError) throw new Error(`Erro API Bubble (${tableName}): ${fnError.message}`);
+    if (data?.error) throw new Error(`Erro API Bubble (${tableName}): ${data.error}`);
+    if (!Array.isArray(data?.results)) throw new Error(`Resposta inesperada da API (${tableName}).`);
+    return { results: data.results as any[], remaining: Number(data.remaining ?? 0) };
   }
 
   async function fetchAllBubbleData(tableName: string) {

@@ -49,8 +49,7 @@ export interface SyncProgress {
 // ─────────────────────────────────────────────────────────────────────────────
 // Bubble API config
 // ─────────────────────────────────────────────────────────────────────────────
-const BUBBLE_BASE = 'https://hsc.santacasaaraguari.org.br/version-test/api/1.1/obj';
-const BUBBLE_TOKEN = '3f3f85633f29b79f6b95dcc04a1988d6';
+// Bubble API intermediada pela Edge Function autenticada `bubble-proxy`
 const BUBBLE_LIMIT = 50;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -300,13 +299,9 @@ interface BubbleVisitaPage {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function fetchBubblePage(cursor: number, reverseOrder: boolean = false, retries = 10, dateFrom?: string, dateTo?: string, identificadoComo?: string[]): Promise<BubbleVisitaPage> {
-  const sortParams = reverseOrder ? '&sort_field=Created%20Date&descending=true' : '';
-  
-  // Constraints de filtro
-  let constraintParams = '';
   const constraints: any[] = [];
   if (dateFrom) constraints.push({ key: 'Created Date', constraint_type: 'greater than', value: `${dateFrom}T00:00:00Z` });
-  if (dateTo) constraints.push({ key: 'Created Date', constraint_type: 'less than', value: `${dateTo}T00:00:00Z` });
+  if (dateTo) constraints.push({ key: 'Created Date', constraint_type: 'less than', value: `${dateTo}T23:59:59Z` });
   if (identificadoComo && identificadoComo.length > 0) {
     if (identificadoComo.length === 1) {
       constraints.push({ key: 'IdentificadoComo', constraint_type: 'equals', value: identificadoComo[0] });
@@ -314,27 +309,26 @@ async function fetchBubblePage(cursor: number, reverseOrder: boolean = false, re
       constraints.push({ key: 'IdentificadoComo', constraint_type: 'in', value: identificadoComo });
     }
   }
-  
-  if (constraints.length > 0) {
-    constraintParams = `&constraints=${encodeURIComponent(JSON.stringify(constraints))}`;
-  }
-  
-  const url = `${BUBBLE_BASE}/HSC_Visitas?cursor=${cursor}&limit=${BUBBLE_LIMIT}${sortParams}${constraintParams}`;
 
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${BUBBLE_TOKEN}`,
-          Accept: 'application/json',
+      const { data, error: fnError } = await supabase.functions.invoke('bubble-proxy', {
+        body: {
+          tableName: 'HSC_Visitas',
+          tokenScope: 'recepcao',
+          cursor,
+          limit: BUBBLE_LIMIT,
+          sortField: reverseOrder ? 'Created Date' : undefined,
+          descending: reverseOrder,
+          constraints: constraints.length > 0 ? constraints : undefined,
         },
       });
-      if (!res.ok) throw new Error(`Bubble API erro ${res.status}`);
-      const json = await res.json();
+      if (fnError) throw new Error(fnError.message);
+      if (data?.error) throw new Error(data.error);
       return {
-        count: json.response.count ?? 0,
-        remaining: json.response.remaining ?? 0,
-        results: json.response.results ?? [],
+        count: data?.count ?? 0,
+        remaining: data?.remaining ?? 0,
+        results: data?.results ?? [],
       };
     } catch (err: any) {
       console.warn(`[SyncVisitas] Tentativa ${attempt} falhou no cursor ${cursor}:`, err);

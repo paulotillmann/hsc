@@ -145,9 +145,9 @@ export default function ConfirmarConsultaPublica() {
     };
   }, [selectedId, searchParams]);
 
-  // Monta os dados completos do agendamento priorizando a RPC do Supabase e impedindo vazamento de terceiros
+  // Monta os dados completos do agendamento exclusivamente a partir da RPC segura do Supabase
+  // (sem fallback por query string na URL para evitar spoofing/phishing de dados)
   const patientData = useMemo(() => {
-    // 1. Snapshot oficial sanitizado retornado da RPC Segura do banco de dados
     if (remoteDetails) {
       return {
         id: remoteDetails.card_id || selectedId,
@@ -160,8 +160,8 @@ export default function ConfirmarConsultaPublica() {
         horario: remoteDetails.horario || 'Por ordem de chegada',
         data: formatDateToBR(remoteDetails.data_consulta),
         consultorio: remoteDetails.consultorio || 'Centro Médico Santa Casa',
-        convenio: remoteDetails.convenio || 'Particular / Convênio',
-        telefone: remoteDetails.telefone || searchParams.get('tel') || searchParams.get('telefone') || '',
+        convenio: 'Centro Médico HSC',
+        telefone: '',
         telefoneHospital: '(34) 3249-1500',
         local: 'Centro Médico Santa Casa',
         endereco: 'Araguari-MG, Praça Dom Almir Marques, n.º 2, Rosário, CEP 38.440-036',
@@ -169,32 +169,8 @@ export default function ConfirmarConsultaPublica() {
       };
     }
 
-    // 2. Fallback de contingência apenas se os parâmetros explícitos deste agendamento existirem na URL
-    const pacienteParam = searchParams.get('paciente');
-    if (pacienteParam && selectedId) {
-      const rawDate = searchParams.get('data') || new Date().toISOString().split('T')[0];
-      return {
-        id: selectedId,
-        paciente: pacienteParam,
-        prontuario: 'Agendamento Centro Médico',
-        idade: 0,
-        medico: searchParams.get('medico') || 'Médico Plantonista',
-        crm: searchParams.get('crm') || 'CRM/MG',
-        especialidade: searchParams.get('esp') || 'Consulta Especializada',
-        horario: searchParams.get('hora') || 'Por ordem de chegada',
-        data: formatDateToBR(rawDate),
-        consultorio: searchParams.get('consultorio') || 'Centro Médico Santa Casa',
-        convenio: searchParams.get('convenio') || 'Particular / Convênio',
-        telefone: searchParams.get('tel') || searchParams.get('telefone') || '',
-        telefoneHospital: '(34) 3249-1500',
-        local: searchParams.get('local') || 'Centro Médico Santa Casa',
-        endereco: 'Araguari-MG, Praça Dom Almir Marques, n.º 2, Rosário, CEP 38.440-036',
-        bairro: 'Rosário'
-      };
-    }
-
     return null;
-  }, [remoteDetails, selectedId, searchParams]);
+  }, [remoteDetails, selectedId]);
 
   // Handler unificado para Confirmar, Remarcar ou Cancelar a Consulta
   const handleUpdateStatus = async (targetStatus: 'Confirmadas' | 'Remarcar' | 'Canceladas') => {
@@ -242,42 +218,14 @@ export default function ConfirmarConsultaPublica() {
         localStorage.setItem(KANBAN_ADDED_ORDER_KEY, JSON.stringify(orderMap));
       } catch { }
 
-      // 4. Atualiza no Supabase via Edge Function com Service Role (suporta Confirmadas, Remarcar e Canceladas com disparo automático de WhatsApp)
-      try {
-        await supabase.functions.invoke('whatsapp-agendamento-enviado', {
-          body: {
-            action: 'atualizar_status_publico',
-            cardId: selectedId,
-            status: targetStatus,
-            paciente: patientData.paciente,
-            data_consulta: patientData.data,
-            medico: patientData.medico,
-            crm: patientData.crm,
-            especialidade: patientData.especialidade,
-            horario: patientData.horario,
-            consultorio: patientData.consultorio,
-            telefone: patientData.telefone || ''
-          }
-        });
-      } catch (fnErr) {
-        console.warn('[ConfirmarConsulta] Falha ao invocar Edge Function de status público:', fnErr);
-      }
+      // 4. Atualiza no Supabase exclusivamente via RPC pública segura (somente UPDATE de status)
+      const { data: rpcResult, error: rpcErr } = await supabase.rpc('confirmar_presenca_paciente', {
+        p_token_or_card_id: selectedId,
+        p_status: targetStatus,
+      });
 
-      // 5. Se for confirmação, também chama a RPC dedicada por redundância
-      if (isConfirmed) {
-        try {
-          await supabase.rpc('confirmar_presenca_paciente', {
-            p_card_id: selectedId,
-            p_paciente: patientData.paciente,
-            p_data_consulta: patientData.data,
-            p_medico: patientData.medico,
-            p_especialidade: patientData.especialidade,
-            p_horario: patientData.horario,
-            p_telefone: patientData.telefone || null
-          });
-        } catch (rpcErr) {
-          console.warn('[ConfirmarConsulta] Falha ao executar RPC de confirmação:', rpcErr);
-        }
+      if (rpcErr || (rpcResult && rpcResult.success === false)) {
+        console.warn('[ConfirmarConsulta] Falha ao atualizar status via RPC:', rpcErr?.message || rpcResult?.error);
       }
 
       // Dispara evento global para sincronizar caso outra aba esteja aberta no mesmo navegador

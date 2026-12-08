@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { openPrivateStorageFile } from '../../lib/storageUrl';
 import { 
   FileSpreadsheet, 
   Search, 
@@ -879,15 +880,14 @@ export default function GestaoProntuarios() {
                           <FileCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                           <span className="font-semibold text-foreground truncate">{selectedSolicitacao.arquivo_nome}</span>
                         </div>
-                        <a
-                          href={selectedSolicitacao.arquivo_url}
-                          target="_blank"
-                          rel="noreferrer"
+                        <button
+                          type="button"
+                          onClick={() => openPrivateStorageFile('prontuarios-pdfs', selectedSolicitacao.arquivo_url)}
                           className="text-[#8a1515] dark:text-[#f43f5e] hover:underline font-bold flex items-center gap-1 cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
                           Visualizar PDF Atual
-                        </a>
+                        </button>
                       </div>
                     )}
 

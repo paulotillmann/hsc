@@ -9,7 +9,6 @@
 
 // @ts-ignore
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import * as XLSX from 'xlsx';
 
 pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
@@ -783,11 +782,42 @@ async function parseGndiDemonstrativoPdf(
 // 5. PARSER EXCEL / CSV (.xlsx, .xls, .csv)
 // ─────────────────────────────────────────────────────────────
 export async function parseExcelFile(file: File): Promise<ParsedImportResult> {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+
+  // Suporte nativo para CSV (sem dependência pesada)
+  if (ext === 'csv') {
+    const text = await file.text();
+    const delimiter = text.includes(';') ? ';' : ',';
+    const rows = text
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0)
+      .map((line) => line.split(delimiter).map((cell) => cell.replace(/^"|"$/g, '').trim()));
+    return parseTabularRows(rows, file.name);
+  }
+
+  // Dynamic import de exceljs (lazy-loaded sob demanda, sem CVEs do xlsx legado)
+  const ExcelJS = await import('exceljs');
+  const workbook = new ExcelJS.Workbook();
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
-  const firstSheetName = workbook.SheetNames[0];
-  const worksheet = workbook.Sheets[firstSheetName];
-  const rows: any[][] = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+  await workbook.xlsx.load(buffer);
+
+  const worksheet = workbook.worksheets[0];
+  if (!worksheet) {
+    return parseTabularRows([], file.name);
+  }
+
+  const rows: any[][] = [];
+  worksheet.eachRow({ includeEmpty: false }, (row) => {
+    const rawValues = Array.isArray(row.values) ? row.values.slice(1) : [];
+    const normalized = rawValues.map((cell: any) => {
+      if (cell === null || cell === undefined) return '';
+      if (typeof cell === 'object' && 'result' in cell) return cell.result ?? '';
+      if (typeof cell === 'object' && 'text' in cell) return cell.text ?? '';
+      if (cell instanceof Date) return cell.toISOString().split('T')[0];
+      return cell;
+    });
+    rows.push(normalized);
+  });
 
   return parseTabularRows(rows, file.name);
 }

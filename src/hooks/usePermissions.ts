@@ -45,7 +45,6 @@ export function usePermissions(): UsePermissionsReturn {
   const canAccess = useCallback(
     (slug: string): boolean => {
       if (isAdmin) return true;
-      if (slug === 'gestao-prontuarios') return true;
       return userModules.some(m => m.slug === slug && m.is_active);
     },
     [isAdmin, userModules]

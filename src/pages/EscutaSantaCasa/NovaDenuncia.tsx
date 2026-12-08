@@ -42,9 +42,12 @@ export default function NovaDenuncia() {
     if (step < 3) {
       setStep(step + 1);
     } else {
-      // Finalizar e gerar protocolo
-      const randomPart = Math.random().toString(36).substring(2, 7).toUpperCase();
-      const code = `HSC-2026-${randomPart}`;
+      // Finalizar e gerar protocolo criptograficamente seguro (10 chars hex/base36 via Web Crypto)
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      const randomPart = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+      const year = new Date().getFullYear();
+      const code = `HSC-${year}-${randomPart}`;
       setProtocoloGerado(code);
 
       // Obter label da categoria

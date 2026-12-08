@@ -428,7 +428,8 @@ export async function fetchRecrutamentoConfigAsync(): Promise<RecrutamentoConfig
         }
       }
 
-      localStorage.setItem(LOCAL_CONFIG_KEY, JSON.stringify(merged));
+      const { imapPass: _omitPass, ...safeForLocalStorage } = merged;
+      localStorage.setItem(LOCAL_CONFIG_KEY, JSON.stringify(safeForLocalStorage));
       return merged;
     }
   } catch {
@@ -438,7 +439,8 @@ export async function fetchRecrutamentoConfigAsync(): Promise<RecrutamentoConfig
 }
 
 export function saveRecrutamentoConfig(config: RecrutamentoConfig): void {
-  localStorage.setItem(LOCAL_CONFIG_KEY, JSON.stringify(config));
+  const { imapPass: _omitPass, ...safeForLocalStorage } = config;
+  localStorage.setItem(LOCAL_CONFIG_KEY, JSON.stringify(safeForLocalStorage));
 }
 
 export async function saveRecrutamentoConfigAsync(
@@ -963,8 +965,7 @@ export async function uploadCurriculoPdf(file: File): Promise<{ url: string | nu
       return { url: null, error: uploadError.message };
     }
 
-    const { data } = supabase.storage.from('curriculos').getPublicUrl(path);
-    return { url: data.publicUrl };
+    return { url: path };
   } catch (err: any) {
     return { url: null, error: err?.message || 'Erro ao enviar arquivo.' };
   }
