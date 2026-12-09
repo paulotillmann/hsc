@@ -286,8 +286,11 @@ export default function AtendimentosDiretoria() {
     }
   }, [dataInicio, dataFim, setoresSelecionados, clinicasSelecionadas, tiposSelecionados]);
 
-  // Dispara a consulta sempre que filtros ou datas mudam
+  // Carrega uma única vez ao abrir a tela; novas consultas rodam somente ao clicar em "Atualizar Consulta"
+  const initialLoadDoneRef = useRef(false);
   useEffect(() => {
+    if (initialLoadDoneRef.current) return;
+    initialLoadDoneRef.current = true;
     carregarDados(false);
   }, [carregarDados]);
 
