@@ -206,7 +206,9 @@ export function formatarLinhaEvolucaoMensal(raw: any, ano: number = 2026): Evolu
   const clinica = Number(raw.CLINICA ?? raw.clinica ?? 0);
   const ipsemg = Number(raw.IPSEMG ?? raw.ipsemg ?? 0);
   const susClinica = Number(raw.SUS_CLINICA ?? raw.susClinica ?? 0);
-  const totalClinica = Number(raw.TOTAL_CLINICA ?? raw.totalClinica ?? clinica);
+  const totalClinica = Number(
+    raw.TOTAL_CLINICA ?? raw.totalClinica ?? Math.max(0, clinica - ipsemg - susClinica)
+  );
 
   // Fórmula: Média Diária = Total Clínica / Quantidade de Dias do Mês
   const diasNoMes = Number(raw.QTD_DIAS ?? raw.qtdDias ?? new Date(ano, mesNum, 0).getDate());

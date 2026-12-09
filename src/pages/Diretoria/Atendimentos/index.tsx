@@ -44,6 +44,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
   atendimentosService,
+  calcularProdutividadeMensal,
   ConvenioResumo,
   AtendimentosDiretoriaResponse,
   OPCOES_CONVENIOS,
@@ -519,19 +520,32 @@ export default function AtendimentosDiretoria() {
 
   const evolucaoMensalProcessada = useMemo(() => {
     const listaBase = dados?.evolucaoMensal || [];
-    if (!infoConvenioPlanilha.temSelecao) {
-      return listaBase.map(row => ({
+    const anoRef = Number((dataInicio || '').split('-')[0]) || new Date().getFullYear();
+
+    const aplicarFormulaTotalClinica = (
+      row: (typeof listaBase)[number],
+      valorConvenioSelecionado: number | null
+    ) => {
+      // Fórmula: Total Clínica = Clínica - Convênio selecionado - SUS (Clínica)
+      const valorConvenio = valorConvenioSelecionado ?? 0;
+      const totalClinica = Math.max(0, row.clinica - valorConvenio - row.susClinica);
+      const { mediaDiaria, porTurno6h } = calcularProdutividadeMensal(row.mes, totalClinica, anoRef);
+      return {
         ...row,
-        valorConvenioSelecionado: null as number | null
-      }));
+        valorConvenioSelecionado,
+        totalClinica,
+        mediaDiaria,
+        porTurno6h
+      };
+    };
+
+    if (!infoConvenioPlanilha.temSelecao) {
+      return listaBase.map(row => aplicarFormulaTotalClinica(row, null));
     }
 
     // Se "Todos os Convênios" estiverem marcados, traz o Total do período no mês
     if (infoConvenioPlanilha.todosSelecionados) {
-      return listaBase.map(row => ({
-        ...row,
-        valorConvenioSelecionado: row.total
-      }));
+      return listaBase.map(row => aplicarFormulaTotalClinica(row, row.total));
     }
 
     const apenasSus = conveniosSelecionados.length === 1 && conveniosSelecionados[0] === '4';
@@ -552,12 +566,9 @@ export default function AtendimentosDiretoria() {
         valorConv = Math.round(row.total * proporcaoSobreTotal);
       }
 
-      return {
-        ...row,
-        valorConvenioSelecionado: valorConv
-      };
+      return aplicarFormulaTotalClinica(row, valorConv);
     });
-  }, [dados?.evolucaoMensal, dados?.convenios, infoConvenioPlanilha, conveniosSelecionados, conveniosFiltrados]);
+  }, [dados?.evolucaoMensal, dados?.convenios, dataInicio, infoConvenioPlanilha, conveniosSelecionados, conveniosFiltrados]);
 
   // ── Exportação CSV / Excel ─────────────────────────────────────────────────
   const exportarCSV = () => {
