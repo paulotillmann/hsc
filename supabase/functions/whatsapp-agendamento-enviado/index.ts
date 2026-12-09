@@ -107,13 +107,33 @@ _Hospital Santa Casa de Misericórdia_`;
 const SENDER_INSTANCE = 'HSC - CM01';
 const INSTANCE_TOKEN_FALLBACK = Deno.env.get('EVOLUTION_TOKEN_CM01') || '';
 
+// Busca o token da instância HSC - CM01 (prioriza Secret do ambiente, com fallback seguro em app_settings protegido por RLS)
+async function resolveCm01Token(supabaseUrl: string, serviceRoleKey: string): Promise<string> {
+  if (INSTANCE_TOKEN_FALLBACK) return INSTANCE_TOKEN_FALLBACK;
+  if (!supabaseUrl || !serviceRoleKey) return '';
+  try {
+    const admin = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    const { data } = await admin
+      .from('app_settings')
+      .select('value')
+      .eq('key', 'evolution_token_cm01')
+      .maybeSingle();
+    return (data?.value || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 // ── ENVIO PARA A EVOLUTION API ─────────────────────────────────────────────
 async function sendWhatsAppMessage(
   apiUrl: string,
   apiKey: string,
   instance: string,
   recipient: string,
-  text: string
+  text: string,
+  instanceToken = ''
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   const cleanUrl = apiUrl.replace(/\/+$/, '');
   const url = `${cleanUrl}/message/sendText/${encodeURIComponent(instance)}`;
@@ -126,7 +146,7 @@ async function sendWhatsAppMessage(
   console.log(`[WhatsApp Agendamento] Enviando POST para: ${url} (Destinatário: ${recipient})`);
 
   // Prioriza o token da instância HSC - CM01, seguido da chave global
-  const candidateKeys = Array.from(new Set([INSTANCE_TOKEN_FALLBACK, apiKey].filter(Boolean)));
+  const candidateKeys = Array.from(new Set([instanceToken, INSTANCE_TOKEN_FALLBACK, apiKey].filter(Boolean)));
   let lastStatus = 0;
   let lastErrorText = '';
 
@@ -281,12 +301,14 @@ Deno.serve(async (req: Request) => {
             console.log(`[WhatsApp Agendamento Auto] Disparando confirmação automática para: ${recipient} (${pacienteNome}) via ${SENDER_INSTANCE}`);
 
             if (EVOLUTION_API_URL && EVOLUTION_API_KEY) {
+              const cm01Token = await resolveCm01Token(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
               const delivery = await sendWhatsAppMessage(
                 EVOLUTION_API_URL,
                 EVOLUTION_API_KEY,
                 SENDER_INSTANCE,
                 recipient,
-                confirmMessageText
+                confirmMessageText,
+                cm01Token
               );
 
               whatsappResult = {
@@ -442,12 +464,14 @@ Deno.serve(async (req: Request) => {
     }
 
     // Disparo exclusivo pela instância HSC - CM01
+    const cm01Token = await resolveCm01Token(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
     const delivery = await sendWhatsAppMessage(
       EVOLUTION_API_URL,
       EVOLUTION_API_KEY,
       usedInstance,
       recipient,
-      messageText
+      messageText,
+      cm01Token
     );
 
     if (!delivery.success) {
