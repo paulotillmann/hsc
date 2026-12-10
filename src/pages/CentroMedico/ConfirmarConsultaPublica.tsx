@@ -27,12 +27,28 @@ const formatDateToBR = (dateStr?: string): string => {
   if (!dateStr) return '';
   if (/^\d{2}\/\d{2}\/\d{4}$/.test(dateStr)) return dateStr;
 
-  const parts = dateStr.split('-');
+  const cleanDate = dateStr.trim().split('T')[0];
+  const parts = cleanDate.split('-');
   if (parts.length === 3 && parts[0].length === 4) {
     const [year, month, day] = parts;
     return `${day.padStart(2, '0')}/${month.padStart(2, '0')}/${year}`;
   }
   return dateStr;
+};
+
+// Extrai horário válido HH:mm (ex: de "16:00" ou "2026-12-10T16:00:00.000Z")
+const formatHoraAgenda = (horario?: string): string => {
+  if (!horario) return '';
+  const trimmed = String(horario).trim();
+  const match = trimmed.match(/(?:T|\s|^)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?/);
+  return match ? `${match[1].padStart(2, '0')}:${match[2]}` : '';
+};
+
+const formatDateWithTimeBR = (dateStr?: string, horario?: string): string => {
+  const dataBR = formatDateToBR(dateStr);
+  const hora = formatHoraAgenda(horario) || formatHoraAgenda(dateStr);
+  if (dataBR && hora) return `${dataBR} às ${hora}`;
+  return dataBR;
 };
 
 export default function ConfirmarConsultaPublica() {
@@ -159,6 +175,7 @@ export default function ConfirmarConsultaPublica() {
         especialidade: remoteDetails.especialidade || 'Consulta Especializada',
         horario: remoteDetails.horario || 'Por ordem de chegada',
         data: formatDateToBR(remoteDetails.data_consulta),
+        dataComHora: formatDateWithTimeBR(remoteDetails.data_consulta, remoteDetails.horario),
         consultorio: remoteDetails.consultorio || 'Centro Médico Santa Casa',
         convenio: 'Centro Médico HSC',
         telefone: '',
@@ -364,7 +381,7 @@ export default function ConfirmarConsultaPublica() {
               <div className="text-sm font-bold text-emerald-100 flex flex-col sm:flex-row items-center justify-center gap-1.5 bg-emerald-800/80 py-2.5 px-3 rounded-xl border border-emerald-600/50 text-center">
                 <div className="flex items-center gap-1.5">
                   <Calendar className="h-4 w-4 text-emerald-300 shrink-0" />
-                  <span>{patientData.data}</span>
+                  <span>{patientData.dataComHora}</span>
                 </div>
                 <span className="hidden sm:inline text-emerald-300/80">•</span>
                 <span className="text-xs text-emerald-200">
@@ -456,7 +473,7 @@ export default function ConfirmarConsultaPublica() {
               <div className="text-sm font-bold text-amber-100 flex flex-col sm:flex-row items-center justify-center gap-1.5 bg-amber-900/70 py-2.5 px-3 rounded-xl border border-amber-600/50 text-center">
                 <div className="flex items-center gap-1.5">
                   <Calendar className="h-4 w-4 text-amber-300 shrink-0" />
-                  <span>Data original: {patientData.data}</span>
+                  <span>Data original: {patientData.dataComHora}</span>
                 </div>
               </div>
 
@@ -535,7 +552,7 @@ export default function ConfirmarConsultaPublica() {
               <div className="text-sm font-bold text-rose-100 flex flex-col sm:flex-row items-center justify-center gap-1.5 bg-rose-900/70 py-2.5 px-3 rounded-xl border border-rose-600/50 text-center">
                 <div className="flex items-center gap-1.5">
                   <Calendar className="h-4 w-4 text-rose-300 shrink-0" />
-                  <span>Data: {patientData.data}</span>
+                  <span>Data: {patientData.dataComHora}</span>
                 </div>
               </div>
 
@@ -620,7 +637,7 @@ export default function ConfirmarConsultaPublica() {
                 <Calendar className="h-4 w-4 text-emerald-400 shrink-0" />
                 <div>
                   <p className="text-[10px] text-slate-400">Data</p>
-                  <p className="font-bold text-white text-xs">{patientData.data}</p>
+                  <p className="font-bold text-white text-xs">{patientData.dataComHora}</p>
                 </div>
               </div>
 

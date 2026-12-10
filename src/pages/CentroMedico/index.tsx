@@ -333,12 +333,27 @@ const formatDateLabel = (dateStr: string): string => {
 const formatDateToBR = (dateStr?: string): string => {
   if (!dateStr) return '';
   if (/^\d{2}\/\d{2}\/\d{4}$/.test(dateStr)) return dateStr;
-  const parts = dateStr.split('-');
+  const cleanDate = dateStr.trim().split('T')[0];
+  const parts = cleanDate.split('-');
   if (parts.length === 3 && parts[0].length === 4) {
     const [year, month, day] = parts;
     return `${day.padStart(2, '0')}/${month.padStart(2, '0')}/${year}`;
   }
   return dateStr;
+};
+
+const formatHoraAgenda = (horario?: string): string => {
+  if (!horario) return '';
+  const trimmed = String(horario).trim();
+  const match = trimmed.match(/(?:T|\s|^)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?/);
+  return match ? `${match[1].padStart(2, '0')}:${match[2]}` : '';
+};
+
+const formatDateWithTimeBR = (dateStr?: string, horario?: string): string => {
+  const dataBR = formatDateToBR(dateStr);
+  const hora = formatHoraAgenda(horario) || formatHoraAgenda(dateStr);
+  if (dataBR && hora) return `${dataBR} às ${hora}`;
+  return dataBR;
 };
 
 const TODAY = getDateOffset(0);
@@ -1331,13 +1346,10 @@ export default function CentroMedico() {
             }
 
             // Tratamento de horário a partir de DT_AGENDA (Oracle) ou campo específico
-            let rawHora = String(getVal(['horario', 'hr_agenda', 'hora', 'time', 'hora_agenda'], '')).trim();
-            if (!rawHora || rawHora === '') {
+            let rawHora = formatHoraAgenda(String(getVal(['horario', 'hr_agenda', 'hora', 'time', 'hora_agenda'], '')));
+            if (!rawHora) {
               const dtOriginal = String(getVal(['DT_AGENDA', 'dt_consulta', 'dt_atendimento'], ''));
-              const horaMatch = dtOriginal.match(/\b([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\b/);
-              rawHora = horaMatch ? horaMatch[0].slice(0, 5) : '08:00';
-            } else if (/^\d{2}:\d{2}/.test(rawHora)) {
-              rawHora = rawHora.slice(0, 5);
+              rawHora = formatHoraAgenda(dtOriginal);
             }
 
             // Setor / Consultório retornado da query
@@ -1595,9 +1607,10 @@ export default function CentroMedico() {
       const linkConfirmacao = `${cleanBaseUrl}/confirmar-consulta/${targetCard.id}`;
 
       const dataFormatada = formatDateToBR(targetCard.data);
+      const dataComHora = formatDateWithTimeBR(targetCard.data, targetCard.horario);
       const customText = isConfirmacao
-        ? `🏥 *Centro Médico - Hospital Santa Casa*\nOlá, *${targetCard.paciente}*!\n\nSua consulta no Centro Médico está *CONFIRMADA*:\n📅 *Data:* ${dataFormatada}\n⏰ *Horário:* O atendimento é realizado por ordem de chegada.\n👨‍⚕️ *Médico(a):* ${targetCard.medico}${targetCard.crm ? ` (CRM: ${targetCard.crm})` : ''} - ${targetCard.especialidade}\n📍 *Local:* Centro Médico da Santa Casa\n\nAgradecemos a sua confirmação e aguardamos sua presença!\n\n_Hospital Santa Casa de Misericórdia_`
-        : `🏥 *Centro Médico - Hospital Santa Casa*\nOlá, *${targetCard.paciente}*!\n\nVocê tem uma consulta agendada no Centro Médico:\n👨‍⚕️ *Médico(a):* ${targetCard.medico}${targetCard.crm ? ` (CRM: ${targetCard.crm})` : ''} - ${targetCard.especialidade}\n📅 *Data:* ${dataFormatada}\n⏰ *Horário:* O atendimento é realizado por ordem de chegada.\n📍 *Local:* Centro Médico da Santa Casa\n\nPor favor, *confirme sua presença* clicando no link abaixo:\n🔗 ${linkConfirmacao}\n\n_Hospital Santa Casa de Misericórdia_`;
+        ? `🏥 *Centro Médico - Hospital Santa Casa*\nOlá, *${targetCard.paciente}*!\n\nSua consulta no Centro Médico está *CONFIRMADA*:\n📅 *Data:* ${dataComHora}\n⏰ *Horário:* O atendimento é realizado por ordem de chegada.\n👨‍⚕️ *Médico(a):* ${targetCard.medico}${targetCard.crm ? ` (CRM: ${targetCard.crm})` : ''} - ${targetCard.especialidade}\n📍 *Local:* Centro Médico da Santa Casa\n\nAgradecemos a sua confirmação e aguardamos sua presença!\n\n_Hospital Santa Casa de Misericórdia_`
+        : `🏥 *Centro Médico - Hospital Santa Casa*\nOlá, *${targetCard.paciente}*!\n\nVocê tem uma consulta agendada no Centro Médico:\n👨‍⚕️ *Médico(a):* ${targetCard.medico}${targetCard.crm ? ` (CRM: ${targetCard.crm})` : ''} - ${targetCard.especialidade}\n📅 *Data:* ${dataComHora}\n⏰ *Horário:* O atendimento é realizado por ordem de chegada.\n📍 *Local:* Centro Médico da Santa Casa\n\nPor favor, *confirme sua presença* clicando no link abaixo:\n🔗 ${linkConfirmacao}\n\n_Hospital Santa Casa de Misericórdia_`;
 
       const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
@@ -1710,8 +1723,8 @@ export default function CentroMedico() {
       cleanPhone = `55${cleanPhone}`;
     }
 
-    const dataFormatada = formatDateToBR(card.data);
-    const defaultMsg = `🏥 *Centro Médico - Hospital Santa Casa*\nOlá, *${card.paciente}*!\n\nVocê tem uma consulta agendada no Centro Médico:\n👨‍⚕️ *Médico(a):* ${card.medico}${card.crm ? ` (CRM: ${card.crm})` : ''} - ${card.especialidade}\n📅 *Data:* ${dataFormatada}\n⏰ *Horário:* O atendimento é realizado por ordem de chegada.\n📍 *Local:* Centro Médico da Santa Casa\n\n_Hospital Santa Casa de Misericórdia_`;
+    const dataComHora = formatDateWithTimeBR(card.data, card.horario);
+    const defaultMsg = `🏥 *Centro Médico - Hospital Santa Casa*\nOlá, *${card.paciente}*!\n\nVocê tem uma consulta agendada no Centro Médico:\n👨‍⚕️ *Médico(a):* ${card.medico}${card.crm ? ` (CRM: ${card.crm})` : ''} - ${card.especialidade}\n📅 *Data:* ${dataComHora}\n⏰ *Horário:* O atendimento é realizado por ordem de chegada.\n📍 *Local:* Centro Médico da Santa Casa\n\n_Hospital Santa Casa de Misericórdia_`;
 
     // URL direta do WhatsApp Web com mensagem pré-preenchida
     const url = `https://web.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(defaultMsg)}`;

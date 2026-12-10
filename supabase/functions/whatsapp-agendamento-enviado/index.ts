@@ -51,6 +51,13 @@ function formatDateToBR(dateStr?: string): string {
   return trimmed;
 }
 
+function formatHoraAgenda(horario?: string): string {
+  if (!horario) return '';
+  const trimmed = String(horario).trim();
+  const match = trimmed.match(/(?:T|\s|^)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?/);
+  return match ? `${match[1].padStart(2, '0')}:${match[2]}` : '';
+}
+
 function buildAppointmentMessage(data: AgendamentoPayload): string {
   if (data.text || data.mensagem) {
     const raw = (data.text || data.mensagem) as string;
@@ -62,7 +69,9 @@ function buildAppointmentMessage(data: AgendamentoPayload): string {
   const crmInfo = data.crm ? ` (CRM: ${data.crm})` : '';
   const especialidade = data.especialidade ? ` - ${data.especialidade}` : '';
   const dataConsulta = formatDateToBR(data.data);
-  const horario = data.horario || 'Horário agendado';
+  const horaAgenda = formatHoraAgenda(data.horario) || formatHoraAgenda(data.data);
+  const dataComHora = horaAgenda ? `${dataConsulta} às ${horaAgenda}` : dataConsulta;
+  const horario = horaAgenda || data.horario || 'Horário agendado';
   const consultorio = data.consultorio || 'Centro Médico';
   const convenio = data.convenio ? `\n📄 *Convênio:* ${data.convenio}` : '';
 
@@ -76,7 +85,7 @@ Olá, *${paciente}*!
 
 Sua consulta no Centro Médico está *CONFIRMADA*:
 
-📅 *Data:* ${dataConsulta}
+📅 *Data:* ${dataComHora}
 ⏰ *Horário:* O atendimento é realizado por ordem de chegada.
 👨‍⚕️ *Médico(a):* ${medico}${crmInfo}${especialidade}
 📍 *Local:* Centro Médico da Santa Casa
@@ -93,7 +102,7 @@ Olá, *${paciente}*!
 Você tem uma consulta agendada no Centro Médico:
 
 👨‍⚕️ *Médico(a):* ${medico}${crmInfo}${especialidade}
-📅 *Data:* ${dataConsulta}
+📅 *Data:* ${dataComHora}
 ⏰ *Horário:* O atendimento é realizado por ordem de chegada.
 📍 *Local:* Centro Médico da Santa Casa
 
