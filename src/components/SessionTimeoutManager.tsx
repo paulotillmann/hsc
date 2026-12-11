@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { fetchSessionSettings, sendUserHeartbeat } from '../services/settingsService';
+import { fetchSessionSettings } from '../services/settingsService';
 import { supabase } from '../lib/supabase';
 
 // Fallback padrão: 30 minutos em milissegundos
@@ -9,13 +9,10 @@ const DEFAULT_TIMEOUT_MINUTES = 30;
 const CHECK_INTERVAL_MS = 15 * 1000;
 // Throttling de registro de atividade local (10 segundos)
 const THROTTLE_ACTIVITY_MS = 10 * 1000;
-// Throttling de envio de heartbeat ao banco (2.5 minutos)
-const THROTTLE_HEARTBEAT_MS = 2.5 * 60 * 1000;
 
 export const SessionTimeoutManager: React.FC = () => {
   const { session, user, profile, profileLoaded, signOut } = useAuth();
   const lastRecordedActivityRef = useRef<number>(Date.now());
-  const lastHeartbeatRef = useRef<number>(Date.now());
   const [timeoutMinutes, setTimeoutMinutes] = useState<number>(DEFAULT_TIMEOUT_MINUTES);
 
   // Carrega configuração de timeout do banco de dados e ouve alterações em tempo real
@@ -63,21 +60,12 @@ export const SessionTimeoutManager: React.FC = () => {
       localStorage.setItem('hsc_last_activity', Date.now().toString());
     }
 
-    // Heartbeat inicial ao montar
-    sendUserHeartbeat(user.id);
-
     const handleUserActivity = () => {
       const now = Date.now();
       // Throttle para evitar escritas constantes no localStorage
       if (now - lastRecordedActivityRef.current >= THROTTLE_ACTIVITY_MS) {
         lastRecordedActivityRef.current = now;
         localStorage.setItem('hsc_last_activity', now.toString());
-      }
-
-      // Throttle para envio de heartbeat leve no PostgreSQL (last_seen_at)
-      if (now - lastHeartbeatRef.current >= THROTTLE_HEARTBEAT_MS) {
-        lastHeartbeatRef.current = now;
-        sendUserHeartbeat(user.id);
       }
     };
 

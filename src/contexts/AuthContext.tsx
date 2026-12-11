@@ -1,13 +1,10 @@
 // src/contexts/AuthContext.tsx
 // Contexto global de autenticação via Supabase Auth com suporte a RBAC dinâmico
 
-import React, { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 import { Session, User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { Permissions, Role, Module } from '../types/permissions';
-import { fetchActiveUsers, OnlineUser } from '../services/settingsService';
-
-export type { OnlineUser };
 
 interface Profile {
   id: string;
@@ -34,9 +31,6 @@ interface AuthContextType {
   loading: boolean;
   profileLoaded: boolean;
   defaultModuleSlug: string | null;
-  activeUsers: OnlineUser[];
-  refreshActiveUsers: () => Promise<OnlineUser[]>;
-  terminateUserSessions: (userIds: string[]) => Promise<void>;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
   signUp: (email: string, password: string, fullName: string, phone: string, avatarUrl?: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
@@ -395,7 +389,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [user?.id]);
 
-  // ── 3. Ações de saída e Heartbeat ──────────────────────────────────────────
+  // ── 3. Ação de saída ───────────────────────────────────────────────────────
   const signOut = useCallback(async () => {
     await supabase.auth.signOut();
     setProfile(null);
@@ -423,78 +417,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.error('Erro ao limpar cache na saída:', e);
     }
   }, []);
-
-  const broadcastChannelRef = useRef<any>(null);
-  const [activeUsers, setActiveUsers] = useState<OnlineUser[]>([]);
-
-  const refreshActiveUsers = useCallback(async (): Promise<OnlineUser[]> => {
-    try {
-      const list = await fetchActiveUsers(5); // Considera ativos quem esteve online nos últimos 5 minutos
-      setActiveUsers(list);
-      return list;
-    } catch {
-      return [];
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!user?.id || !profileLoaded || !profile) {
-      setActiveUsers([]);
-      if (broadcastChannelRef.current) {
-        supabase.removeChannel(broadcastChannelRef.current);
-        broadcastChannelRef.current = null;
-      }
-      return;
-    }
-
-    // Heartbeat já é disparado por SessionTimeoutManager (evita chamada duplicada no login)
-    // Inscreve em canal leve de BROADCAST PURO (Zero presence, zero mensagens contínuas)
-    // Só consome mensagem se algum admin explicitamente disparar FORCE_LOGOUT
-    const channel = supabase.channel('global-user-events');
-    broadcastChannelRef.current = channel;
-
-    channel
-      .on('broadcast', { event: 'FORCE_LOGOUT' }, (payload) => {
-        const targetUserIds = payload?.payload?.targetUserIds as string[] | undefined;
-        if (targetUserIds && targetUserIds.includes(user.id)) {
-          console.warn('[AuthContext] Sessão encerrada remotamente pelo administrador.');
-          sessionStorage.setItem('hsc_logout_reason', 'forced');
-          signOut();
-        }
-      })
-      .subscribe();
-
-    return () => {
-      if (broadcastChannelRef.current) {
-        supabase.removeChannel(broadcastChannelRef.current);
-        broadcastChannelRef.current = null;
-      }
-    };
-  }, [user?.id, profileLoaded, Boolean(profile), signOut]);
-
-  const terminateUserSessions = async (userIds: string[]) => {
-    if (userIds.length === 0) return;
-
-    // 1. Revoga sessões no servidor via Edge Function autenticada (somente admin)
-    const { error: fnError } = await supabase.functions.invoke('force-logout-user', {
-      body: { targetUserIds: userIds },
-    });
-
-    if (fnError) {
-      console.error('[AuthContext] Erro ao encerrar sessões remotamente:', fnError.message);
-      throw new Error(fnError.message || 'Falha ao encerrar sessões.');
-    }
-
-    // 2. Atualiza estado local
-    setActiveUsers(prev => prev.filter(u => !userIds.includes(u.id)));
-
-    // Se o próprio usuário atual estiver na lista
-    if (user?.id && userIds.includes(user.id)) {
-      sessionStorage.setItem('hsc_logout_reason', 'forced');
-      await signOut();
-    }
-  };
-
 
   // ── Auth actions ────────────────────────────────────────────────────────────
   const signIn = async (email: string, password: string): Promise<{ error: string | null }> => {
@@ -601,12 +523,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const contextValue = useMemo(
     () => ({
       session, user, profile, permissions, userModules, loading, profileLoaded,
-      defaultModuleSlug, activeUsers, refreshActiveUsers, terminateUserSessions,
+      defaultModuleSlug,
       signIn, signUp, signOut, resetPassword, updatePassword, refreshProfile, isAdmin,
     }),
     [
       session, user, profile, permissions, userModules, loading, profileLoaded,
-      defaultModuleSlug, activeUsers, refreshActiveUsers, signOut, isAdmin,
+      defaultModuleSlug, signOut, isAdmin,
     ]
   );
 

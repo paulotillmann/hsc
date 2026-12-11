@@ -69,9 +69,6 @@ const Login: React.FC = () => {
     if (logoutReason === 'inactivity') {
       setError('Sua sessão expirou por inatividade (30 minutos). Por favor, realize o login novamente.');
       sessionStorage.removeItem('hsc_logout_reason');
-    } else if (logoutReason === 'forced') {
-      setError('Sua sessão foi encerrada por um administrador.');
-      sessionStorage.removeItem('hsc_logout_reason');
     }
   }, []);
 
