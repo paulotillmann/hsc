@@ -36,55 +36,11 @@ const RelatorioVisitasModal: React.FC<RelatorioVisitasModalProps> = ({ isOpen, o
 
   if (!isOpen) return null;
 
-  const processarAgrupamento = (visits: any[]) => {
-    const grouping: Record<string, { visitantes: number; acompanhantes: number; terceiros: number; total: number }> = {};
-
-    visits.forEach((v) => {
-      const tipo = (v.identificado_como || 'VISITANTE').toUpperCase();
-      
-      // Regra de definição do Setor/Clínica
-      let sector = 'NÃO INFORMADO';
-      if (tipo === 'TERCEIRO' || tipo === 'PRESTADOR DE SERVIÇO' || tipo === 'EXAME EXTERNO' || tipo === 'ENTREGADOR') {
-        sector = (v.setor_acesso_terceiro || '').trim();
-      } else {
-        sector = (v.clinica || '').trim();
-      }
-
-      if (!sector) {
-        sector = 'NÃO INFORMADO';
-      } else {
-        sector = sector.toUpperCase();
-      }
-
-      if (!grouping[sector]) {
-        grouping[sector] = { visitantes: 0, acompanhantes: 0, terceiros: 0, total: 0 };
-      }
-
-      if (tipo === 'VISITANTE') {
-        grouping[sector].visitantes++;
-      } else if (tipo === 'ACOMPANHANTE') {
-        grouping[sector].acompanhantes++;
-      } else {
-        grouping[sector].terceiros++;
-      }
-      grouping[sector].total++;
-    });
-
-    const summaries = Object.entries(grouping)
-      .map(([name, counts]) => ({
-        sector: name,
-        ...counts
-      }))
-      .sort((a, b) => b.total - a.total || a.sector.localeCompare(b.sector));
-
-    return summaries;
-  };
-
   const executarRelatorio = async () => {
     if (!dataInicio || !dataFim) return;
 
     setLoading(true);
-    setProgressText('Preparando filtros...');
+    setProgressText('Consolidando dados no banco de dados...');
     setReportPreview(null);
     setPreviewTotals(null);
 
@@ -96,44 +52,26 @@ const RelatorioVisitasModal: React.FC<RelatorioVisitasModalProps> = ({ isOpen, o
       const [y2, m2, d2] = dataFim.split('-').map(Number);
       const endIso = new Date(y2, m2 - 1, d2, 23, 59, 59, 999).toISOString();
 
-      let allVisits: any[] = [];
-      let hasMore = true;
-      let page = 0;
-      const pageSize = 2500;
+      const { data, error } = await supabase.rpc('relatorio_movimentacao_por_setor', {
+        p_data_inicio: startIso,
+        p_data_fim: endIso
+      });
 
-      setProgressText('Buscando dados no banco de dados...');
+      if (error) throw error;
 
-      while (hasMore) {
-        const { data, error } = await supabase
-          .from('visitas')
-          .select('identificado_como, clinica, setor_acesso_terceiro')
-          .gte('data_hora_entrada', startIso)
-          .lte('data_hora_entrada', endIso)
-          .range(page * pageSize, (page + 1) * pageSize - 1);
+      const summaries: SectorSummary[] = (data ?? []).map((row: any) => ({
+        sector: row.sector || 'NÃO INFORMADO',
+        visitantes: Number(row.visitantes) || 0,
+        acompanhantes: Number(row.acompanhantes) || 0,
+        terceiros: Number(row.terceiros) || 0,
+        total: Number(row.total) || 0
+      }));
 
-        if (error) throw error;
-
-        if (data) {
-          allVisits = [...allVisits, ...data];
-          setProgressText(`Buscando dados... (${allVisits.length} registros localizados)`);
-          if (data.length < pageSize) {
-            hasMore = false;
-          }
-        } else {
-          hasMore = false;
-        }
-
-        page++;
-      }
-
-      if (allVisits.length === 0) {
+      if (summaries.length === 0) {
         setProgressText('Nenhum registro encontrado no período selecionado.');
         setLoading(false);
         return;
       }
-
-      setProgressText('Processando agrupamento de dados...');
-      const summaries = processarAgrupamento(allVisits);
 
       // Calcular os totais gerais da pré-visualização
       let totVisitantes = 0;
@@ -156,7 +94,7 @@ const RelatorioVisitasModal: React.FC<RelatorioVisitasModalProps> = ({ isOpen, o
       });
 
       setReportPreview(summaries);
-      setProgressText(`Sucesso! ${allVisits.length} registros processados.`);
+      setProgressText(`Sucesso! ${totGeral.toLocaleString('pt-BR')} registros processados.`);
     } catch (err: any) {
       console.error('Erro ao gerar relatório:', err);
       setProgressText(`Erro: ${err.message || 'Erro desconhecido'}`);
