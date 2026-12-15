@@ -32,12 +32,12 @@ export default defineConfig(() => {
         rollupOptions: {
           output: {
             manualChunks: {
-              'vendor-react': ['react', 'react-dom', 'react-router-dom'],
-              'vendor-supabase': ['@supabase/supabase-js'],
-              'vendor-charts': ['recharts'],
-              'vendor-motion': ['framer-motion'],
-              'vendor-pdf': ['jspdf', 'jspdf-autotable', 'pdf-lib', 'pdfjs-dist'],
-              'vendor-excel': ['exceljs'],
+              'app-react': ['react', 'react-dom', 'react-router-dom'],
+              'app-supabase': ['@supabase/supabase-js'],
+              'app-charts': ['recharts'],
+              'app-motion': ['framer-motion'],
+              'app-pdf': ['jspdf', 'jspdf-autotable', 'pdf-lib', 'pdfjs-dist'],
+              'app-excel': ['exceljs'],
             }
           }
         }

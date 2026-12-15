@@ -79,6 +79,11 @@ export async function requireUserWithAccess(
   const adminClient = getAdminClient();
   const { data: userData, error: userErr } = await adminClient.auth.getUser(token);
   if (userErr || !userData?.user) {
+    console.error('[auth] Falha ao validar JWT em getUser:', {
+      status: (userErr as any)?.status ?? null,
+      code: (userErr as any)?.code ?? null,
+      message: userErr?.message ?? 'Usuário não encontrado para o token informado',
+    });
     return { ok: false, status: 401, error: 'Sessão inválida ou expirada.' };
   }
 

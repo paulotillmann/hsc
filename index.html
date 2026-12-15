@@ -30,6 +30,23 @@
         document.documentElement.classList.remove('dark');
       }
     } catch (_) {}
+
+    // Recuperação automática (com proteção anti-loop) se um chunk em /assets/ falhar no boot após deploy
+    window.addEventListener('error', function (e) {
+      var target = e && e.target;
+      if (!target) return;
+      var url = target.src || target.href || '';
+      if ((target.tagName === 'SCRIPT' || target.tagName === 'LINK') && url.indexOf('/assets/') !== -1) {
+        try {
+          var key = 'hsc_boot_chunk_reload_ts';
+          var last = Number(sessionStorage.getItem(key) || '0');
+          if (Date.now() - last > 30000) {
+            sessionStorage.setItem(key, String(Date.now()));
+            window.location.reload();
+          }
+        } catch (_) {}
+      }
+    }, true);
   </script>
 </body>
 

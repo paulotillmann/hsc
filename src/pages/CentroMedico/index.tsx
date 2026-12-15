@@ -1648,30 +1648,72 @@ export default function CentroMedico() {
 
       const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
-      let res = await supabase.functions.invoke('whatsapp-agendamento-enviado', {
-        body: {
-          cardId: targetCard.id,
-          paciente: targetCard.paciente,
-          prontuario: targetCard.prontuario,
-          medico: targetCard.medico,
-          crm: targetCard.crm,
-          especialidade: targetCard.especialidade,
-          consultorio: targetCard.consultorio,
-          horario: targetCard.horario,
-          data: dataFormatada,
-          convenio: targetCard.convenio,
-          telefone: targetCard.telefone || '',
-          recipient: targetCard.telefone || '',
-          status: statusRef,
-          tipo: isConfirmacao ? 'confirmacao' : 'envio',
-          linkConfirmacao: linkConfirmacao,
-          origin: appOrigin,
-          instance: selectedInstance,
-          isResend: isResend
+      const getFreshAccessToken = async (forceRefresh = false): Promise<string | null> => {
+        if (!forceRefresh) {
+          const { data: { session } } = await supabase.auth.getSession();
+          const expiresAtMs = session?.expires_at ? session.expires_at * 1000 : 0;
+          if (session?.access_token && (!expiresAtMs || expiresAtMs - Date.now() > 60_000)) {
+            return session.access_token;
+          }
         }
+        const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+        if (!refreshErr && refreshed.session?.access_token) {
+          return refreshed.session.access_token;
+        }
+        return null;
+      };
+
+      const getInvokeErrorStatus = (err: unknown): number | undefined => {
+        if (!err || typeof err !== 'object') return undefined;
+        return (err as any)?.context?.status ?? (err as any)?.status;
+      };
+
+      let accessToken = await getFreshAccessToken(false);
+      if (!accessToken) {
+        showToast('error', 'Sua sessão expirou. Saia e faça login novamente para enviar mensagens pelo WhatsApp.');
+        return;
+      }
+
+      const primaryBody = {
+        cardId: targetCard.id,
+        paciente: targetCard.paciente,
+        prontuario: targetCard.prontuario,
+        medico: targetCard.medico,
+        crm: targetCard.crm,
+        especialidade: targetCard.especialidade,
+        consultorio: targetCard.consultorio,
+        horario: targetCard.horario,
+        data: dataFormatada,
+        convenio: targetCard.convenio,
+        telefone: targetCard.telefone || '',
+        recipient: targetCard.telefone || '',
+        status: statusRef,
+        tipo: isConfirmacao ? 'confirmacao' : 'envio',
+        linkConfirmacao: linkConfirmacao,
+        origin: appOrigin,
+        instance: selectedInstance,
+        isResend: isResend
+      };
+
+      let res = await supabase.functions.invoke('whatsapp-agendamento-enviado', {
+        body: primaryBody,
+        headers: { Authorization: `Bearer ${accessToken}` }
       });
 
-      if (res.error) {
+      // Se a Edge Function retornar 401, força renovação do JWT e tenta 1 vez novamente
+      if (res.error && getInvokeErrorStatus(res.error) === 401) {
+        const refreshedToken = await getFreshAccessToken(true);
+        if (refreshedToken) {
+          accessToken = refreshedToken;
+          res = await supabase.functions.invoke('whatsapp-agendamento-enviado', {
+            body: primaryBody,
+            headers: { Authorization: `Bearer ${accessToken}` }
+          });
+        }
+      }
+
+      const primaryErrStatus = res.error ? getInvokeErrorStatus(res.error) : undefined;
+      if (res.error && primaryErrStatus !== 401 && primaryErrStatus !== 403) {
         console.warn('[WhatsApp Agendamento] Tentando fallback para whatsapp-centro-medico:', res.error);
         const fallbackPhone = '553498434630';
         res = await supabase.functions.invoke('whatsapp-centro-medico', {
@@ -1691,13 +1733,15 @@ export default function CentroMedico() {
             recipient: targetCard.telefone || '',
             telefone: targetCard.telefone || '',
             text: customText || 'Você tem uma consulta no Centro Médico da Santa Casa'
-          }
+          },
+          headers: { Authorization: `Bearer ${accessToken}` }
         });
       }
 
       const { data, error } = res;
 
       if (error) {
+        const finalErrStatus = getInvokeErrorStatus(error);
         let errorDetail = error.message || 'Erro de comunicação';
         try {
           if ('context' in error && (error as any).context) {
@@ -1706,7 +1750,11 @@ export default function CentroMedico() {
           }
         } catch {}
         console.warn('[WhatsApp Agendamento] Erro retornado pela Edge Function:', errorDetail, error);
-        showToast('error', `Falha no envio do WhatsApp: ${errorDetail}`);
+        if (finalErrStatus === 401) {
+          showToast('error', 'Sessão expirada ou inválida. Saia e faça login novamente para enviar o WhatsApp.');
+        } else {
+          showToast('error', `Falha no envio do WhatsApp: ${errorDetail}`);
+        }
       } else if (data?.success) {
         showToast('success', `WhatsApp de ${actionLabel} ${isResend ? 'reenviado' : 'enviado'} com sucesso para ${targetCard.paciente}!`);
       } else if (data?.error) {
