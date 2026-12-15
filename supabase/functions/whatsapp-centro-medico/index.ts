@@ -44,9 +44,12 @@ async function sendWhatsAppMessage(
     cleanRecipient = `55${cleanRecipient}`;
   }
 
+  // Simula presença "digitando..." (1,5s a 3s) na Evolution API antes do envio
+  const typingDelayMs = Math.floor(Math.random() * (3000 - 1500 + 1)) + 1500;
   const payload = {
     number: cleanRecipient,
-    text: text
+    text: text,
+    delay: typingDelayMs,
   };
 
   console.log(`[WhatsApp Centro Médico] Enviando POST para: ${url} (Destinatário: ${cleanRecipient})`);

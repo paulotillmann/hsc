@@ -53,6 +53,9 @@ verify_jwt = true
 [functions.whatsapp-agendamento-enviado]
 verify_jwt = false
 
+[functions.whatsapp-agendamento-queue]
+verify_jwt = false
+
 [functions.whatsapp-centro-medico]
 verify_jwt = false
 

@@ -804,10 +804,34 @@ const persistCardManualStatus = async (
 // Referência persistente para reaproveitar a mesma aba do WhatsApp Web sem abrir múltiplas abas
 let whatsAppWindowRef: Window | null = null;
 
-// Instância única da Evolution API para o Centro Médico e gerador de tempo aleatório entre envios
+// Instância única da Evolution API para o Centro Médico e parâmetros anti-bloqueio (~10 msgs / 5 min)
 const CM_INSTANCE_NAME = 'HSC - CM01';
+const WHATSAPP_BATCH_SIZE = 10;
+const WHATSAPP_MSG_DELAY_MIN_MS = 20000;   // 20s mínimo entre mensagens
+const WHATSAPP_MSG_DELAY_MAX_MS = 32000;   // 32s máximo entre mensagens (média ~26s)
+const WHATSAPP_BATCH_PAUSE_MIN_MS = 50000; // 50s mínimo de pausa entre lotes de 10
+const WHATSAPP_BATCH_PAUSE_MAX_MS = 75000; // 75s máximo de pausa entre lotes de 10 (média ~62s)
+
 const getRandomDelay = (minMs: number, maxMs: number): number =>
   Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
+
+const waitWhatsAppAntiBlockDelay = async (
+  index: number,
+  total: number,
+  onBatchPause?: (pauseSeconds: number) => void
+): Promise<void> => {
+  if (index >= total - 1) return;
+
+  if ((index + 1) % WHATSAPP_BATCH_SIZE === 0) {
+    const batchPauseMs = getRandomDelay(WHATSAPP_BATCH_PAUSE_MIN_MS, WHATSAPP_BATCH_PAUSE_MAX_MS);
+    const pauseSeconds = Math.round(batchPauseMs / 1000);
+    onBatchPause?.(pauseSeconds);
+    await new Promise(resolve => setTimeout(resolve, batchPauseMs));
+  } else {
+    const msgDelayMs = getRandomDelay(WHATSAPP_MSG_DELAY_MIN_MS, WHATSAPP_MSG_DELAY_MAX_MS);
+    await new Promise(resolve => setTimeout(resolve, msgDelayMs));
+  }
+};
 
 export default function CentroMedico() {
   // Estados Principais: Kanban e Escalas Médicas
@@ -820,6 +844,16 @@ export default function CentroMedico() {
   // Mapa de pacientes confirmados e mapa de ordem de adição
   const [confirmedPatientsMap, setConfirmedPatientsMap] = useState(getStoredConfirmedPatientsMap);
   const [addedOrderMap, setAddedOrderMap] = useState<Record<string, number>>(getStoredAddedOrderMap);
+
+  // Status da fila persistente de disparos WhatsApp no Supabase (segundo plano)
+  const [whatsappQueueStatus, setWhatsappQueueStatus] = useState<{
+    pending: number;
+    processing: number;
+    sentToday: number;
+    failedToday: number;
+    nextScheduledFor: string | null;
+  } | null>(null);
+  const [isCancellingQueue, setIsCancellingQueue] = useState(false);
 
   // Estados de Dados inicializados respeitando o status fixado, confirmações e sequência de adição
   const [escalas, setEscalas] = useState<EscalaMedica[]>(INITIAL_ESCALAS);
@@ -1632,7 +1666,6 @@ export default function CentroMedico() {
           tipo: isConfirmacao ? 'confirmacao' : 'envio',
           linkConfirmacao: linkConfirmacao,
           origin: appOrigin,
-          text: customText,
           instance: selectedInstance,
           isResend: isResend
         }
@@ -1752,6 +1785,121 @@ export default function CentroMedico() {
     }
   };
 
+  // Consulta o status da fila persistente no Supabase (em segundo plano)
+  const fetchWhatsAppQueueStatus = async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke('whatsapp-agendamento-queue', {
+        body: { action: 'status' }
+      });
+      if (!error && data?.success) {
+        setWhatsappQueueStatus({
+          pending: Number(data.pending || 0),
+          processing: Number(data.processing || 0),
+          sentToday: Number(data.sentToday || 0),
+          failedToday: Number(data.failedToday || 0),
+          nextScheduledFor: data.nextScheduledFor || null,
+        });
+      }
+    } catch {
+      // Silencioso caso a Edge Function da fila ainda não esteja publicada
+    }
+  };
+
+  useEffect(() => {
+    fetchWhatsAppQueueStatus();
+    const timer = window.setInterval(() => {
+      fetchWhatsAppQueueStatus();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleCancelPendingWhatsAppQueue = async () => {
+    if (isCancellingQueue) return;
+    setIsCancellingQueue(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('whatsapp-agendamento-queue', {
+        body: { action: 'cancel_pending' }
+      });
+      if (error || !data?.success) {
+        showToast('error', data?.error || error?.message || 'Não foi possível cancelar a fila pendente.');
+      } else {
+        showToast('info', `${data.cancelledCount || 0} disparo(s) pendente(s) cancelado(s) na fila.`);
+        await fetchWhatsAppQueueStatus();
+      }
+    } catch {
+      showToast('error', 'Erro ao tentar cancelar disparos pendentes na fila.');
+    } finally {
+      setIsCancellingQueue(false);
+    }
+  };
+
+  // Enfileira um lote na fila persistente do Supabase (com fallback automático caso a função não esteja publicada)
+  const enqueueWhatsAppBatch = async (
+    cards: ConsultaAgendada[],
+    statusRef: KanbanStatus,
+    isResend: boolean
+  ): Promise<{ usedQueue: boolean; queuedCount: number }> => {
+    const publicBaseUrl = (
+      (import.meta.env.VITE_PUBLIC_APP_URL as string) ||
+      (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000')
+    ).replace(/\/+$/, '');
+
+    const items = cards.map(card => ({
+      cardId: card.id,
+      paciente: card.paciente,
+      prontuario: card.prontuario,
+      medico: card.medico,
+      crm: card.crm,
+      especialidade: card.especialidade,
+      consultorio: card.consultorio,
+      horario: card.horario,
+      data: formatDateToBR(card.data),
+      convenio: card.convenio,
+      telefone: card.telefone || '',
+      recipient: card.telefone || '',
+      status: statusRef,
+      tipo: statusRef === 'Confirmadas' ? 'confirmacao' : 'envio',
+      linkConfirmacao: `${publicBaseUrl}/confirmar-consulta/${card.id}`,
+    }));
+
+    try {
+      const { data, error } = await supabase.functions.invoke('whatsapp-agendamento-queue', {
+        body: {
+          action: 'enqueue',
+          items,
+          isResend,
+          origin: publicBaseUrl,
+        },
+      });
+
+      if (error) {
+        console.warn('[WhatsApp Queue] Edge Function indisponível, usando fallback local:', error.message);
+        return { usedQueue: false, queuedCount: 0 };
+      }
+
+      if (!data?.success) {
+        showToast('error', data?.error || 'Nenhum paciente com telefone válido para enfileirar.');
+        return { usedQueue: true, queuedCount: 0 };
+      }
+
+      await fetchWhatsAppQueueStatus();
+
+      const skippedNote =
+        data.skippedInvalidCount > 0
+          ? ` (${data.skippedInvalidCount} ignorado(s) sem telefone válido)`
+          : '';
+      showToast(
+        'success',
+        `${data.queuedCount} paciente(s) enfileirados no servidor (~${data.estimatedMinutes} min, 10 msgs/5 min)${skippedNote}. Você pode fechar ou trocar de aba normalmente.`
+      );
+
+      return { usedQueue: true, queuedCount: Number(data.queuedCount || 0) };
+    } catch (err) {
+      console.warn('[WhatsApp Queue] Falha ao conectar na fila do servidor, usando fallback local:', err);
+      return { usedQueue: false, queuedCount: 0 };
+    }
+  };
+
   // Enviar todos os pacientes de "Agendamentos" para "Enviadas" com disparo de WhatsApp
   const handleSendAllAgendamentosToEnviadas = async () => {
     if (isSendingAll) return;
@@ -1763,12 +1911,12 @@ export default function CentroMedico() {
 
     setIsSendingAll(true);
     setSendingProgress({ current: 0, total: agendamentosCards.length });
-    showToast('info', `Iniciando envio de ${agendamentosCards.length} agendamento(s) para "Enviadas"...`);
+    showToast('info', `Enfileirando ${agendamentosCards.length} agendamento(s) para envio seguro...`);
 
     const now = Date.now();
     const updatedIds = new Set(agendamentosCards.map(c => c.id));
 
-    // Move os cards visualmente para a coluna "Enviadas" imediatamente
+    // Move os cards visualmente para a coluna "Enviadas" imediatamente e persiste no Supabase
     setConsultas(prev => prev.map(c => {
       if (updatedIds.has(c.id)) {
         return {
@@ -1781,32 +1929,36 @@ export default function CentroMedico() {
       return c;
     }));
 
-    // Dispara WhatsApp utilizando exclusivamente a instância HSC - CM01 com intervalos aleatórios anti-bloqueio
-    let successCount = 0;
-    for (let i = 0; i < agendamentosCards.length; i++) {
-      const card = agendamentosCards[i];
-      setSendingProgress({ current: i + 1, total: agendamentosCards.length, instanceName: CM_INSTANCE_NAME });
-
+    const updatedCards = agendamentosCards.map(card => {
       const updatedCard: ConsultaAgendada = { ...card, status: 'Enviadas', statusReal: 'Enviadas', addedAt: now };
       persistCardManualStatus(card.id, 'Enviadas', updatedCard);
+      return updatedCard;
+    });
+
+    // Tenta enfileirar na fila persistente do Supabase (segundo plano)
+    const queueResult = await enqueueWhatsAppBatch(updatedCards, 'Enviadas', false);
+    if (queueResult.usedQueue) {
+      setIsSendingAll(false);
+      setSendingProgress(null);
+      return;
+    }
+
+    // Fallback local caso a Edge Function da fila ainda não tenha sido publicada
+    let successCount = 0;
+    for (let i = 0; i < updatedCards.length; i++) {
+      const updatedCard = updatedCards[i];
+      setSendingProgress({ current: i + 1, total: updatedCards.length, instanceName: CM_INSTANCE_NAME });
 
       try {
         await sendWhatsAppNotification(updatedCard, 'Enviadas', false);
         successCount++;
       } catch (err) {
-        console.error(`Erro ao disparar WhatsApp via ${CM_INSTANCE_NAME} para ${card.paciente}:`, err);
+        console.error(`Erro ao disparar WhatsApp via ${CM_INSTANCE_NAME} para ${updatedCard.paciente}:`, err);
       }
 
-      // Intervalo de segurança humanizado entre mensagens para proteção do chip
-      if (i < agendamentosCards.length - 1) {
-        if ((i + 1) % 10 === 0) {
-          showToast('info', 'Pausa de segurança anti-bloqueio (15s) entre lotes...');
-          await new Promise(resolve => setTimeout(resolve, 15000));
-        } else {
-          const delay = getRandomDelay(3000, 5500);
-          await new Promise(resolve => setTimeout(resolve, delay));
-        }
-      }
+      await waitWhatsAppAntiBlockDelay(i, updatedCards.length, (pauseSeconds) => {
+        showToast('info', `Pausa de segurança anti-bloqueio (${pauseSeconds}s) entre lotes...`);
+      });
     }
 
     setIsSendingAll(false);
@@ -1825,7 +1977,14 @@ export default function CentroMedico() {
 
     setIsResendingAllEnviadas(true);
     setResendingAllProgress({ current: 0, total: enviadasCards.length });
-    showToast('info', `Iniciando reenvio de WhatsApp para ${enviadasCards.length} paciente(s) da ENVIADO...`);
+    showToast('info', `Enfileirando reenvio de WhatsApp para ${enviadasCards.length} paciente(s) da ENVIADO...`);
+
+    const queueResult = await enqueueWhatsAppBatch(enviadasCards, 'Enviadas', true);
+    if (queueResult.usedQueue) {
+      setIsResendingAllEnviadas(false);
+      setResendingAllProgress(null);
+      return;
+    }
 
     let successCount = 0;
     for (let i = 0; i < enviadasCards.length; i++) {
@@ -1839,16 +1998,9 @@ export default function CentroMedico() {
         console.error(`Erro ao reenviar WhatsApp via ${CM_INSTANCE_NAME} para ${card.paciente}:`, err);
       }
 
-      // Intervalo de segurança humanizado entre mensagens para proteção do chip
-      if (i < enviadasCards.length - 1) {
-        if ((i + 1) % 10 === 0) {
-          showToast('info', 'Pausa de segurança anti-bloqueio (15s) entre lotes...');
-          await new Promise(resolve => setTimeout(resolve, 15000));
-        } else {
-          const delay = getRandomDelay(3000, 5500);
-          await new Promise(resolve => setTimeout(resolve, delay));
-        }
-      }
+      await waitWhatsAppAntiBlockDelay(i, enviadasCards.length, (pauseSeconds) => {
+        showToast('info', `Pausa de segurança anti-bloqueio (${pauseSeconds}s) entre lotes...`);
+      });
     }
 
     setIsResendingAllEnviadas(false);
@@ -1867,7 +2019,7 @@ export default function CentroMedico() {
 
     setIsSendingSelected(true);
     setSelectedProgress({ current: 0, total: selectedCards.length });
-    showToast('info', `Iniciando envio de ${selectedCards.length} paciente(s) selecionado(s)...`);
+    showToast('info', `Enfileirando ${selectedCards.length} paciente(s) selecionado(s) para envio seguro...`);
 
     const now = Date.now();
     const updatedIds = new Set(selectedCards.map(c => c.id));
@@ -1892,31 +2044,34 @@ export default function CentroMedico() {
       return next;
     });
 
-    let successCount = 0;
-    for (let i = 0; i < selectedCards.length; i++) {
-      const card = selectedCards[i];
-      setSelectedProgress({ current: i + 1, total: selectedCards.length, instanceName: CM_INSTANCE_NAME });
-
+    const updatedCards = selectedCards.map(card => {
       const updatedCard: ConsultaAgendada = { ...card, status: 'Enviadas', statusReal: 'Enviadas', addedAt: now };
       persistCardManualStatus(card.id, 'Enviadas', updatedCard);
+      return updatedCard;
+    });
+
+    const queueResult = await enqueueWhatsAppBatch(updatedCards, 'Enviadas', false);
+    if (queueResult.usedQueue) {
+      setIsSendingSelected(false);
+      setSelectedProgress(null);
+      return;
+    }
+
+    let successCount = 0;
+    for (let i = 0; i < updatedCards.length; i++) {
+      const updatedCard = updatedCards[i];
+      setSelectedProgress({ current: i + 1, total: updatedCards.length, instanceName: CM_INSTANCE_NAME });
 
       try {
         await sendWhatsAppNotification(updatedCard, 'Enviadas', false);
         successCount++;
       } catch (err) {
-        console.error(`Erro ao disparar WhatsApp via ${CM_INSTANCE_NAME} para ${card.paciente}:`, err);
+        console.error(`Erro ao disparar WhatsApp via ${CM_INSTANCE_NAME} para ${updatedCard.paciente}:`, err);
       }
 
-      // Intervalo de segurança humanizado entre mensagens (3s a 5.5s)
-      if (i < selectedCards.length - 1) {
-        if ((i + 1) % 10 === 0) {
-          showToast('info', 'Pausa de segurança anti-bloqueio (15s) entre lotes...');
-          await new Promise(resolve => setTimeout(resolve, 15000));
-        } else {
-          const delay = getRandomDelay(3000, 5500);
-          await new Promise(resolve => setTimeout(resolve, delay));
-        }
-      }
+      await waitWhatsAppAntiBlockDelay(i, updatedCards.length, (pauseSeconds) => {
+        showToast('info', `Pausa de segurança anti-bloqueio (${pauseSeconds}s) entre lotes...`);
+      });
     }
 
     setIsSendingSelected(false);
@@ -1935,7 +2090,21 @@ export default function CentroMedico() {
 
     setIsSendingSelected(true);
     setSelectedProgress({ current: 0, total: selectedCards.length });
-    showToast('info', `Iniciando reenvio de ${selectedCards.length} paciente(s) selecionado(s)...`);
+    showToast('info', `Enfileirando reenvio de ${selectedCards.length} paciente(s) selecionado(s)...`);
+
+    // Desmarca os reenviados da seleção
+    setSelectedCardIds(prev => {
+      const next = new Set(prev);
+      selectedCards.forEach(c => next.delete(c.id));
+      return next;
+    });
+
+    const queueResult = await enqueueWhatsAppBatch(selectedCards, 'Enviadas', true);
+    if (queueResult.usedQueue) {
+      setIsSendingSelected(false);
+      setSelectedProgress(null);
+      return;
+    }
 
     let successCount = 0;
     for (let i = 0; i < selectedCards.length; i++) {
@@ -1949,24 +2118,10 @@ export default function CentroMedico() {
         console.error(`Erro ao reenviar WhatsApp via ${CM_INSTANCE_NAME} para ${card.paciente}:`, err);
       }
 
-      // Intervalo de segurança humanizado entre mensagens (3s a 5.5s)
-      if (i < selectedCards.length - 1) {
-        if ((i + 1) % 10 === 0) {
-          showToast('info', 'Pausa de segurança anti-bloqueio (15s) entre lotes...');
-          await new Promise(resolve => setTimeout(resolve, 15000));
-        } else {
-          const delay = getRandomDelay(3000, 5500);
-          await new Promise(resolve => setTimeout(resolve, delay));
-        }
-      }
+      await waitWhatsAppAntiBlockDelay(i, selectedCards.length, (pauseSeconds) => {
+        showToast('info', `Pausa de segurança anti-bloqueio (${pauseSeconds}s) entre lotes...`);
+      });
     }
-
-    // Desmarca os reenviados da seleção
-    setSelectedCardIds(prev => {
-      const next = new Set(prev);
-      selectedCards.forEach(c => next.delete(c.id));
-      return next;
-    });
 
     setIsSendingSelected(false);
     setSelectedProgress(null);
@@ -2269,6 +2424,47 @@ export default function CentroMedico() {
         {/* ── ABA KANBAN ── */}
         {activeTab === 'kanban' && (
           <div key="tab-kanban" className="space-y-3 w-full min-w-0">
+              {/* Banner discreto da fila persistente de WhatsApp em segundo plano */}
+              {whatsappQueueStatus && (whatsappQueueStatus.pending > 0 || whatsappQueueStatus.processing > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Clock className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 animate-pulse" />
+                    <div className="min-w-0">
+                      <span className="font-semibold text-foreground">
+                        Fila WhatsApp ativa ({CM_INSTANCE_NAME}):{' '}
+                      </span>
+                      <span className="text-muted-foreground">
+                        <strong className="text-emerald-700 dark:text-emerald-300">
+                          {whatsappQueueStatus.pending + whatsappQueueStatus.processing}
+                        </strong>{' '}
+                        em andamento • {whatsappQueueStatus.sentToday} enviado(s) hoje • ritmo seguro ~10 msgs/5 min (pode fechar a aba).
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={fetchWhatsAppQueueStatus}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-background hover:bg-muted text-foreground font-medium transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Atualizar
+                    </button>
+                    {whatsappQueueStatus.pending > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleCancelPendingWhatsAppQueue}
+                        disabled={isCancellingQueue}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/15 hover:bg-rose-600/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-medium transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <XCircle className="h-3 w-3" />
+                        {isCancellingQueue ? 'Cancelando...' : 'Cancelar pendentes'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Grid das Colunas Kanban */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 items-stretch w-full min-w-0 pb-4">
                 {KANBAN_COLUMNS.map(col => {
