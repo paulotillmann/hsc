@@ -24,8 +24,20 @@ export default function Pacientes() {
   const [visitaToEncerrar, setVisitaToEncerrar] = useState<any | null>(null);
   const [encerrarVisitaLoading, setEncerrarVisitaLoading] = useState(false);
 
+  // Carrega contagens de visitas abertas uma única vez ao montar a tela (não a cada tecla digitada)
   useEffect(() => {
-    loadData();
+    buscarContagemVisitasAbertas()
+      .then(setVisitasAbertas)
+      .catch((err) => console.error('Erro ao carregar visitas abertas:', err));
+  }, []);
+
+  // Busca de pacientes com debounce de 300ms ao digitar
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadData(false);
+    }, searchTerm ? 300 : 0);
+
+    return () => clearTimeout(timer);
   }, [searchTerm]);
 
   const loadData = async (forceRefresh = false) => {
@@ -34,12 +46,17 @@ export default function Pacientes() {
       limparCachePacientes();
     }
     try {
-      const [data, contagens] = await Promise.all([
-        buscarPacientes(searchTerm),
-        buscarContagemVisitasAbertas()
-      ]);
-      setPacientes(data);
-      setVisitasAbertas(contagens);
+      if (forceRefresh) {
+        const [data, contagens] = await Promise.all([
+          buscarPacientes(searchTerm),
+          buscarContagemVisitasAbertas()
+        ]);
+        setPacientes(data);
+        setVisitasAbertas(contagens);
+      } else {
+        const data = await buscarPacientes(searchTerm);
+        setPacientes(data);
+      }
       setCurrentPage(1); // Volta para a primeira página ao pesquisar
     } catch (err) {
       console.error('Erro ao carregar pacientes:', err);

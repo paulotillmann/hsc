@@ -162,7 +162,7 @@ export default function Visitantes() {
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
       loadData();
-    }, 300);
+    }, 400);
 
     return () => {
       clearTimeout(delayDebounceFn);

@@ -232,26 +232,110 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 4. Executar UPSERT com base em nr_sequencia na tabela public.ordem_servico
-    const { error: upsertError } = await supabase
-      .from('ordem_servico')
-      .upsert(recordsToInsert, { onConflict: 'nr_sequencia' });
+    // 4. Comparar com registros existentes e executar UPSERT apenas nos alterados/novos
+    //    Evita milhões de UPDATEs redundantes e rajadas de WAL/Realtime no PostgreSQL.
+    const sameVal = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+    const sameDate = (a: string | null, b: string | null) => {
+      if (!a && !b) return true;
+      if (!a || !b) return false;
+      const ta = Date.parse(a);
+      const tb = Date.parse(b);
+      return Number.isNaN(ta) || Number.isNaN(tb) ? a === b : ta === tb;
+    };
 
-    if (upsertError) {
-      throw new Error(`Erro ao realizar o UPSERT no Supabase (ordem_servico): ${upsertError.message}`);
+    const incomingSeqs = recordsToInsert.map(r => r.nr_sequencia);
+    const existingMap = new Map<number, DBOrdemServico>();
+    const FETCH_CHUNK = 500;
+
+    for (let i = 0; i < incomingSeqs.length; i += FETCH_CHUNK) {
+      const chunk = incomingSeqs.slice(i, i + FETCH_CHUNK);
+      const { data: existingRows, error: fetchError } = await supabase
+        .from('ordem_servico')
+        .select(
+          'nr_sequencia, ds_grupo_des, nr_seq_localizacao, ds_localizacao, nr_seq_equipamento, ds_equipamento, nm_solicitante, telefone_solicitante, nm_executor, nm_usuario_encer, nm_usuario, dt_ordem_servico, dt_atualizacao, minutos_atualiza, ds_estagio, ie_status_ordem, ie_prioridade, ds_prioridade, ie_parado, ds_dano_breve, ds_dano, nr_seq_estagio, ds_situacao, ds_solucao, ds_relat_tecnico, nr_grupo_planej'
+        )
+        .in('nr_sequencia', chunk);
+
+      if (fetchError) {
+        console.warn('[Sync OS] Falha ao buscar OS existentes para diff (seguindo com upsert completo do lote):', fetchError.message);
+        existingMap.clear();
+        break;
+      }
+
+      for (const row of existingRows ?? []) {
+        existingMap.set(Number(row.nr_sequencia), row as DBOrdemServico);
+      }
+    }
+
+    const recordsChanged = existingMap.size === 0
+      ? recordsToInsert
+      : recordsToInsert.filter((rec) => {
+          const cur = existingMap.get(rec.nr_sequencia);
+          if (!cur) return true;
+          return !(
+            sameVal(cur.ds_grupo_des, rec.ds_grupo_des) &&
+            sameVal(cur.nr_seq_localizacao, rec.nr_seq_localizacao) &&
+            sameVal(cur.ds_localizacao, rec.ds_localizacao) &&
+            sameVal(cur.nr_seq_equipamento, rec.nr_seq_equipamento) &&
+            sameVal(cur.ds_equipamento, rec.ds_equipamento) &&
+            sameVal(cur.nm_solicitante, rec.nm_solicitante) &&
+            sameVal(cur.telefone_solicitante, rec.telefone_solicitante) &&
+            sameVal(cur.nm_executor, rec.nm_executor) &&
+            sameVal(cur.nm_usuario_encer, rec.nm_usuario_encer) &&
+            sameVal(cur.nm_usuario, rec.nm_usuario) &&
+            sameDate(cur.dt_ordem_servico, rec.dt_ordem_servico) &&
+            sameDate(cur.dt_atualizacao, rec.dt_atualizacao) &&
+            sameVal(cur.minutos_atualiza, rec.minutos_atualiza) &&
+            sameVal(cur.ds_estagio, rec.ds_estagio) &&
+            sameVal(cur.ie_status_ordem, rec.ie_status_ordem) &&
+            sameVal(cur.ie_prioridade, rec.ie_prioridade) &&
+            sameVal(cur.ds_prioridade, rec.ds_prioridade) &&
+            sameVal(cur.ie_parado, rec.ie_parado) &&
+            sameVal(cur.ds_dano_breve, rec.ds_dano_breve) &&
+            sameVal(cur.ds_dano, rec.ds_dano) &&
+            sameVal(cur.nr_seq_estagio, rec.nr_seq_estagio) &&
+            sameVal(cur.ds_situacao, rec.ds_situacao) &&
+            sameVal(cur.ds_solucao, rec.ds_solucao) &&
+            sameVal(cur.ds_relat_tecnico, rec.ds_relat_tecnico) &&
+            sameVal(cur.nr_grupo_planej, rec.nr_grupo_planej)
+          );
+        });
+
+    console.log(`[Sync OS] Diff concluído: ${recordsChanged.length} alteradas/novas de ${recordsToInsert.length} recebidas.`);
+
+    for (let i = 0; i < recordsChanged.length; i += FETCH_CHUNK) {
+      const batch = recordsChanged.slice(i, i + FETCH_CHUNK);
+      const { error: upsertError } = await supabase
+        .from('ordem_servico')
+        .upsert(batch, { onConflict: 'nr_sequencia' });
+
+      if (upsertError) {
+        throw new Error(`Erro ao realizar o UPSERT no Supabase (ordem_servico): ${upsertError.message}`);
+      }
     }
 
     // 5. Salvar histórico de relatos técnicos sem duplicar
     console.log('[Sync OS] Iniciando processamento do histórico de relatos técnicos...');
     const nrSequenciasSincronizadas = recordsToInsert.map(r => r.nr_sequencia);
 
-    // Buscar o último relato inserido para cada uma das OSs sincronizadas
-    const { data: existingRelatos, error: queryError } = await supabase
-      .from('historico_ordem_servico')
-      .select('nr_sequencia, ds_relat_tecnico, dt_historico, created_at')
-      .in('nr_sequencia', nrSequenciasSincronizadas)
-      .order('dt_historico', { ascending: false })
-      .order('created_at', { ascending: false });
+    // Buscar o último relato inserido para cada uma das OSs sincronizadas em lotes (evita limite max_rows=1000)
+    const existingRelatos: Array<{ nr_sequencia: number; ds_relat_tecnico: string | null; dt_historico: string | null; created_at: string }> = [];
+    let queryError: { message: string } | null = null;
+    for (let i = 0; i < nrSequenciasSincronizadas.length; i += 200) {
+      const chunk = nrSequenciasSincronizadas.slice(i, i + 200);
+      const { data: chunkRelatos, error: chunkErr } = await supabase
+        .from('historico_ordem_servico')
+        .select('nr_sequencia, ds_relat_tecnico, dt_historico, created_at')
+        .in('nr_sequencia', chunk)
+        .order('dt_historico', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(1000);
+      if (chunkErr) {
+        queryError = chunkErr;
+        break;
+      }
+      if (chunkRelatos) existingRelatos.push(...chunkRelatos);
+    }
 
     if (queryError) {
       console.error('[Sync OS] Erro ao consultar historico_ordem_servico. A tabela já foi criada no banco?', queryError.message);
@@ -330,13 +414,14 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    console.log(`[Sync OS] Sincronização realizada com sucesso! ${recordsToInsert.length} registros inseridos/atualizados.`);
+    console.log(`[Sync OS] Sincronização realizada com sucesso! ${recordsChanged.length} registros inseridos/atualizados de ${recordsToInsert.length} recebidos.`);
 
     return new Response(
       JSON.stringify({
         success: true,
         message: 'Sincronização de ordens de serviço concluída com sucesso.',
-        upserted: recordsToInsert.length
+        upserted: recordsChanged.length,
+        total_received: recordsToInsert.length
       }),
       { status: 200, headers: corsHeaders }
     );

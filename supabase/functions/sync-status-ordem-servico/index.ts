@@ -155,17 +155,17 @@ Deno.serve(async (req: Request) => {
 
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-    // 3. Buscar OS cadastradas no banco de dados do Supabase (todas de 2026)
-    console.log('[Sync Status OS] Buscando OS cadastradas no banco de dados...');
-    const { data: existingOS, error: queryError } = await supabase
-      .from('ordem_servico')
-      .select('nr_sequencia, dt_atualizacao, ds_situacao, ds_estagio, nm_usuario_encer')
-      .gte('dt_ordem_servico', '2026-01-01T00:00:00Z');
+    // 3. Buscar OS cadastradas no banco apenas para os nr_sequencia recebidos em lotes de 500
+    //    Corrige o bug de truncamento do PostgREST (max_rows = 1000) que causava re-upsert de ~8.000 OS a cada 10 min.
+    const incomingSeqs = Array.from(
+      new Set(
+        rawData
+          .filter((item: any) => item.NR_SEQUENCIA !== undefined && item.NR_SEQUENCIA !== null)
+          .map((item: any) => Number(item.NR_SEQUENCIA))
+      )
+    );
 
-    if (queryError) {
-      throw new Error(`Erro ao buscar OS existentes do banco: ${queryError.message}`);
-    }
-
+    console.log(`[Sync Status OS] Buscando estado atual no banco para ${incomingSeqs.length} OS recebidas...`);
     const existingMap = new Map<number, {
       dt_atualizacao: string | null;
       ds_situacao: string | null;
@@ -173,9 +173,20 @@ Deno.serve(async (req: Request) => {
       nm_usuario_encer: string | null;
     }>();
 
-    if (existingOS) {
-      for (const os of existingOS) {
-        existingMap.set(os.nr_sequencia, {
+    const FETCH_CHUNK = 500;
+    for (let i = 0; i < incomingSeqs.length; i += FETCH_CHUNK) {
+      const chunk = incomingSeqs.slice(i, i + FETCH_CHUNK);
+      const { data: existingOS, error: queryError } = await supabase
+        .from('ordem_servico')
+        .select('nr_sequencia, dt_atualizacao, ds_situacao, ds_estagio, nm_usuario_encer')
+        .in('nr_sequencia', chunk);
+
+      if (queryError) {
+        throw new Error(`Erro ao buscar OS existentes do banco: ${queryError.message}`);
+      }
+
+      for (const os of existingOS ?? []) {
+        existingMap.set(Number(os.nr_sequencia), {
           dt_atualizacao: os.dt_atualizacao,
           ds_situacao: os.ds_situacao,
           ds_estagio: os.ds_estagio,
@@ -184,7 +195,7 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    console.log(`[Sync Status OS] Total de OS cadastradas no Supabase: ${existingMap.size}`);
+    console.log(`[Sync Status OS] Total de OS encontradas no Supabase para comparação: ${existingMap.size}`);
 
     // 4. Mapear e identificar alterações de status ou novo histórico em OSs existentes
     const recordsToUpdateMap = new Map<number, DBOrdemServico>();
@@ -294,12 +305,25 @@ Deno.serve(async (req: Request) => {
     }> = [];
 
     if (validSequences.length > 0) {
-      const { data: existingRelatos, error: relatoQueryError } = await supabase
-        .from('historico_ordem_servico')
-        .select('nr_sequencia, ds_relat_tecnico, dt_historico, created_at')
-        .in('nr_sequencia', validSequences)
-        .order('dt_historico', { ascending: false })
-        .order('created_at', { ascending: false });
+      const existingRelatos: Array<{ nr_sequencia: number; ds_relat_tecnico: string | null; dt_historico: string | null; created_at: string }> = [];
+      let relatoQueryError: { message: string } | null = null;
+
+      for (let i = 0; i < validSequences.length; i += 200) {
+        const chunk = validSequences.slice(i, i + 200);
+        const { data: chunkData, error: chunkErr } = await supabase
+          .from('historico_ordem_servico')
+          .select('nr_sequencia, ds_relat_tecnico, dt_historico, created_at')
+          .in('nr_sequencia', chunk)
+          .order('dt_historico', { ascending: false })
+          .order('created_at', { ascending: false })
+          .limit(1000);
+
+        if (chunkErr) {
+          relatoQueryError = chunkErr;
+          break;
+        }
+        if (chunkData) existingRelatos.push(...chunkData);
+      }
 
       if (relatoQueryError) {
         console.error('[Sync Status OS] Erro ao consultar historico_ordem_servico:', relatoQueryError.message);

@@ -79,7 +79,29 @@ export async function listarVisitantes(opts?: {
   const perPage = opts?.perPage ?? 50;
   const from = (page - 1) * perPage;
   const to = from + perPage - 1;
+  const buscaLimpa = opts?.busca?.trim() || null;
+  const cidadeLimpa = opts?.cidade?.trim() || null;
 
+  // Prioriza RPC otimizada que usa o índice GIN trigram em busca_texto ANTES do ORDER BY,
+  // evitando que o planejador do PostgreSQL varra idx_visitantes_nome em ordem alfabética.
+  const { data: rpcData, error: rpcError } = await supabase.rpc('buscar_visitantes', {
+    p_busca: buscaLimpa,
+    p_cidade: cidadeLimpa,
+    p_terceiro: opts?.terceiro ?? false,
+    p_order_by: opts?.orderBy || 'nome',
+    p_order_asc: opts?.orderAsc ?? true,
+    p_limit: perPage,
+    p_offset: from,
+  });
+
+  if (!rpcError && Array.isArray(rpcData)) {
+    const rows = rpcData as Array<Visitante & { total_count?: number }>;
+    const total = rows.length > 0 ? Number(rows[0].total_count ?? 0) : 0;
+    const cleanData: Visitante[] = rows.map(({ total_count: _tc, ...rest }) => rest as Visitante);
+    return { data: cleanData, count: total };
+  }
+
+  // Fallback seguro caso a migration ainda não tenha sido aplicada no ambiente
   let query = supabase
     .from('visitantes')
     .select('*', { count: 'exact' })
@@ -90,12 +112,12 @@ export async function listarVisitantes(opts?: {
     .order(opts?.orderBy || 'nome', { ascending: opts?.orderAsc ?? true })
     .range(from, to);
 
-  if (opts?.busca) {
-    query = query.or(`nome.ilike.%${opts.busca}%,documento.ilike.%${opts.busca}%,telefone.ilike.%${opts.busca}%`);
+  if (buscaLimpa) {
+    query = query.or(`nome.ilike.%${buscaLimpa}%,documento.ilike.%${buscaLimpa}%,telefone.ilike.%${buscaLimpa}%`);
   }
 
-  if (opts?.cidade) {
-    query = query.eq('cidade', opts.cidade);
+  if (cidadeLimpa) {
+    query = query.eq('cidade', cidadeLimpa);
   }
 
   const { data, error, count } = await query;
@@ -103,14 +125,36 @@ export async function listarVisitantes(opts?: {
   return { data: data as Visitante[], count: count ?? 0 };
 }
 
-/** Lista cidades distintas dos visitantes ativos para popular o filtro */
-export async function listarCidadesVisitantes(): Promise<string[]> {
-  const { data, error } = await supabase.rpc('get_visitantes_cidades');
-  if (error) {
-    console.error('Erro ao buscar cidades:', error);
-    return [];
+// Cache em memória (TTL de 10 minutos) + deduplicação de chamadas concorrentes para cidades
+let cidadesCache: { data: string[]; expiresAt: number } | null = null;
+let cidadesInFlight: Promise<string[]> | null = null;
+const CIDADES_CACHE_TTL_MS = 10 * 60 * 1000;
+
+/** Lista cidades distintas dos visitantes ativos para popular o filtro (com cache local de 10 min) */
+export async function listarCidadesVisitantes(forceRefresh = false): Promise<string[]> {
+  if (!forceRefresh && cidadesCache && Date.now() < cidadesCache.expiresAt) {
+    return cidadesCache.data;
   }
-  return data.map((d: any) => d.cidade);
+  if (!forceRefresh && cidadesInFlight) {
+    return cidadesInFlight;
+  }
+
+  cidadesInFlight = (async () => {
+    try {
+      const { data, error } = await supabase.rpc('get_visitantes_cidades');
+      if (error) {
+        console.error('Erro ao buscar cidades:', error);
+        return cidadesCache?.data ?? [];
+      }
+      const list = (data ?? []).map((d: any) => d.cidade).filter(Boolean);
+      cidadesCache = { data: list, expiresAt: Date.now() + CIDADES_CACHE_TTL_MS };
+      return list;
+    } finally {
+      cidadesInFlight = null;
+    }
+  })();
+
+  return cidadesInFlight;
 }
 
 /** Busca um visitante pelo id */

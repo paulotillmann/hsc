@@ -180,6 +180,13 @@ export async function listarVisitasPorPaciente(pacienteNome: string): Promise<Vi
 }
 
 export async function obterProximoCracha(): Promise<number> {
+  // Prioriza RPC O(1) apoiada por SEQUENCE (elimina varreduras/timeouts e race conditions)
+  const { data: rpcData, error: rpcError } = await supabase.rpc('get_proximo_cracha');
+  if (!rpcError && typeof rpcData === 'number' && rpcData > 0) {
+    return rpcData;
+  }
+
+  // Fallback seguro caso a migration ainda não tenha sido aplicada no ambiente
   const { data, error } = await supabase
     .from('visitas')
     .select('id_cracha')
@@ -594,6 +601,23 @@ export async function registrarSaidaLoteVisitantes(onProgress?: (p: SaidaLotePro
 }
 
 export async function buscarContagemVisitasAbertas(): Promise<Record<string, { visitante: number, acompanhante: number }>> {
+  // Prioriza RPC SQL agregada (retorna apenas 1 linha por paciente com visita aberta,
+  // sem trafegar milhares de registros nem sofrer truncamento de max_rows = 1000)
+  const { data: rpcData, error: rpcError } = await supabase.rpc('get_contagem_visitas_abertas');
+
+  if (!rpcError && Array.isArray(rpcData)) {
+    const result: Record<string, { visitante: number, acompanhante: number }> = {};
+    for (const row of rpcData as Array<{ paciente: string; visitantes: number; acompanhantes: number }>) {
+      if (!row.paciente) continue;
+      result[row.paciente] = {
+        visitante: Number(row.visitantes || 0),
+        acompanhante: Number(row.acompanhantes || 0),
+      };
+    }
+    return result;
+  }
+
+  // Fallback seguro caso a migration ainda não tenha sido aplicada
   const { data, error } = await supabase
     .from('visitas')
     .select('paciente, identificado_como')

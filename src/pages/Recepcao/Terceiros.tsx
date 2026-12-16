@@ -136,7 +136,7 @@ export default function Terceiros() {
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
       loadData();
-    }, 300);
+    }, 400);
 
     return () => {
       clearTimeout(delayDebounceFn);

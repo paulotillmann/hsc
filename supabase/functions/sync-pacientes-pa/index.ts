@@ -184,36 +184,95 @@ Deno.serve(async (req: Request) => {
 
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-    // 4. Limpar do banco os registros que não estão mais presentes no payload (pacientes que tiveram alta ou mudaram de setor)
-    const currentNrAtendimentos = recordsToInsert.map(r => r.nr_atendimento);
-    console.log(`[Sync Pacientes PA] Removendo pacientes antigos do banco que não estão no payload...`);
-    const { error: deleteError } = await supabase
+    // 4. Buscar estado atual da tabela para fazer diff real (evita milhões de UPDATEs redundantes + WAL/Realtime)
+    const { data: existingRows, error: fetchError } = await supabase
       .from('pacientes_pronto_atendimento')
-      .delete()
-      .not('nr_atendimento', 'in', `(${currentNrAtendimentos.join(',')})`);
+      .select(
+        'nr_atendimento, nm_paciente, dt_entrada, dt_alta, ds_clinica, ds_convenio, hr_inicio_consulta, dt_lib_medico, ie_status, status, ds_triagem, ie_internado'
+      );
 
-    if (deleteError) {
-      console.error(`[Sync Pacientes PA] Aviso: erro ao limpar registros antigos:`, deleteError.message);
-    } else {
-      console.log(`[Sync Pacientes PA] Limpeza de registros antigos concluída.`);
+    if (fetchError) {
+      console.warn('[Sync Pacientes PA] Falha ao carregar registros atuais para diff:', fetchError.message);
     }
 
-    // 5. Executar UPSERT com base em nr_atendimento
-    const { error: upsertError } = await supabase
-      .from('pacientes_pronto_atendimento')
-      .upsert(recordsToInsert, { onConflict: 'nr_atendimento' });
-
-    if (upsertError) {
-      throw new Error(`Erro ao realizar o UPSERT no Supabase (pacientes_pronto_atendimento): ${upsertError.message}`);
+    const existingMap = new Map<number, DBPacientePA>();
+    for (const row of existingRows ?? []) {
+      existingMap.set(Number(row.nr_atendimento), row as DBPacientePA);
     }
 
-    console.log(`[Sync Pacientes PA] Sincronização realizada com sucesso! ${recordsToInsert.length} registros atualizados.`);
+    const currentSet = new Set(recordsToInsert.map(r => r.nr_atendimento));
+
+    // 4.1 Limpar do banco apenas os registros que realmente existem e saíram do payload
+    const staleAtendimentos = Array.from(existingMap.keys()).filter(nr => !currentSet.has(nr));
+    if (!existingRows) {
+      const currentNrAtendimentos = recordsToInsert.map(r => r.nr_atendimento);
+      const { error: deleteError } = await supabase
+        .from('pacientes_pronto_atendimento')
+        .delete()
+        .not('nr_atendimento', 'in', `(${currentNrAtendimentos.join(',')})`);
+      if (deleteError) {
+        console.error(`[Sync Pacientes PA] Aviso: erro ao limpar registros antigos:`, deleteError.message);
+      }
+    } else if (staleAtendimentos.length > 0) {
+      console.log(`[Sync Pacientes PA] Removendo ${staleAtendimentos.length} pacientes que saíram do PA...`);
+      const { error: deleteError } = await supabase
+        .from('pacientes_pronto_atendimento')
+        .delete()
+        .in('nr_atendimento', staleAtendimentos);
+      if (deleteError) {
+        console.error(`[Sync Pacientes PA] Aviso: erro ao limpar registros antigos:`, deleteError.message);
+      }
+    }
+
+    // 5. Filtrar apenas registros novos ou com alteração real antes do UPSERT
+    const sameVal = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+    const sameDate = (a: string | null, b: string | null) => {
+      if (!a && !b) return true;
+      if (!a || !b) return false;
+      const ta = Date.parse(a);
+      const tb = Date.parse(b);
+      return Number.isNaN(ta) || Number.isNaN(tb) ? a === b : ta === tb;
+    };
+
+    const changedRecords = !existingRows
+      ? recordsToInsert
+      : recordsToInsert.filter((rec) => {
+          const cur = existingMap.get(rec.nr_atendimento);
+          if (!cur) return true;
+          return !(
+            sameVal(cur.nm_paciente, rec.nm_paciente) &&
+            sameDate(cur.dt_entrada, rec.dt_entrada) &&
+            sameDate(cur.dt_alta, rec.dt_alta) &&
+            sameVal(cur.ds_clinica, rec.ds_clinica) &&
+            sameVal(cur.ds_convenio, rec.ds_convenio) &&
+            sameDate(cur.hr_inicio_consulta, rec.hr_inicio_consulta) &&
+            sameDate(cur.dt_lib_medico, rec.dt_lib_medico) &&
+            sameVal(cur.ie_status, rec.ie_status) &&
+            sameVal(cur.status, rec.status) &&
+            sameVal(cur.ds_triagem, rec.ds_triagem) &&
+            sameVal(cur.ie_internado, rec.ie_internado)
+          );
+        });
+
+    if (changedRecords.length > 0) {
+      const { error: upsertError } = await supabase
+        .from('pacientes_pronto_atendimento')
+        .upsert(changedRecords, { onConflict: 'nr_atendimento' });
+
+      if (upsertError) {
+        throw new Error(`Erro ao realizar o UPSERT no Supabase (pacientes_pronto_atendimento): ${upsertError.message}`);
+      }
+    }
+
+    console.log(`[Sync Pacientes PA] Sincronização concluída: ${changedRecords.length} alterados/novos de ${recordsToInsert.length} recebidos, ${staleAtendimentos.length} removidos.`);
 
     return new Response(
       JSON.stringify({
         success: true,
         message: 'Sincronização de pacientes do PA concluída com sucesso.',
-        upserted: recordsToInsert.length
+        upserted: changedRecords.length,
+        deleted: staleAtendimentos.length,
+        total_received: recordsToInsert.length
       }),
       { status: 200, headers: corsHeaders }
     );
