@@ -183,8 +183,9 @@ const Holerites: React.FC = () => {
     if (!editingHoleriteId) return;
     setIsSavingEmail(true);
     try {
-      await updateHoleriteEmail(editingHoleriteId, emailToEdit);
-      setData(prev => prev.map(c => c.id === editingHoleriteId ? { ...c, email: emailToEdit } : c));
+      const normalized = emailToEdit.trim().toLowerCase();
+      await updateHoleriteEmail(editingHoleriteId, normalized);
+      setData(prev => prev.map(c => c.id === editingHoleriteId ? { ...c, email: normalized || null } : c));
       setEmailToast({ type: 'success', message: 'E-mail atualizado com sucesso!' });
       setIsEditEmailModalOpen(false);
     } catch (err: any) {
@@ -236,14 +237,16 @@ const Holerites: React.FC = () => {
         importMesAnoOption === 'auto' ? undefined : importMesAnoOption
       );
 
-      if (imported.length > 0) {
-        setFilterMesAno(imported[0].mes_ano);
+      const targetMesAno = imported.length > 0 ? imported[0].mes_ano : filterMesAno;
+      if (imported.length > 0 && targetMesAno !== filterMesAno) {
+        setFilterMesAno(targetMesAno);
+      } else if (imported.length > 0) {
+        const matchingImported = imported.filter(i => i.mes_ano === targetMesAno);
+        setData(prev => {
+          const withoutUpdated = prev.filter(p => !matchingImported.some(i => i.cpf === p.cpf && i.mes_ano === p.mes_ano));
+          return [...withoutUpdated, ...matchingImported].sort((a, b) => a.nome_completo.localeCompare(b.nome_completo));
+        });
       }
-
-      setData(prev => {
-        const withoutUpdated = prev.filter(p => !imported.some(i => i.cpf === p.cpf && i.mes_ano === p.mes_ano));
-        return [...withoutUpdated, ...imported].sort((a, b) => a.nome_completo.localeCompare(b.nome_completo));
-      });
       if (fileInputRef.current) fileInputRef.current.value = '';
     } catch (err: any) {
       setUploadProgress({ stage: 'error', current: 0, total: 0, percent: 0, message: '', error: err.message });
@@ -625,7 +628,7 @@ const Holerites: React.FC = () => {
                     <p className="text-sm font-medium">{uploadProgress!.message}</p>
                     {uploadProgress!.total > 0 && (
                       <p className="text-xs text-muted-foreground">
-                        {uploadProgress!.current} de {uploadProgress!.total} colaboradores · {uploadProgress!.percent}%
+                        {uploadProgress!.current} de {uploadProgress!.total} {uploadProgress!.stage === 'extracting' ? 'páginas' : 'colaboradores'} · {uploadProgress!.percent}%
                       </p>
                     )}
                     <button
@@ -835,6 +838,9 @@ const Holerites: React.FC = () => {
                     <p className="text-sm font-medium">{syncProgress.message}</p>
                     <p className="text-xs text-muted-foreground">
                       {syncProgress.current} de {syncProgress.total} · {syncProgress.updatedCount} atualizados
+                      {syncProgress.errorCount > 0 && (
+                        <span className="text-red-500 font-medium"> · {syncProgress.errorCount} erros</span>
+                      )}
                     </p>
                     <button
                       onClick={() => abortSyncRef.current?.abort()}
@@ -847,9 +853,36 @@ const Holerites: React.FC = () => {
 
                 {syncProgress?.stage === 'done' && (
                   <>
-                    <CheckCircle2 className="h-16 w-16 text-green-500 mb-2" />
-                    <h4 className="text-lg font-bold text-green-600">Sincronização Concluída!</h4>
+                    {syncProgress.errorCount > 0 ? (
+                      <AlertCircle
+                        className={`h-16 w-16 mb-2 ${
+                          syncProgress.updatedCount === 0 ? 'text-red-500' : 'text-amber-500'
+                        }`}
+                      />
+                    ) : (
+                      <CheckCircle2 className="h-16 w-16 text-green-500 mb-2" />
+                    )}
+                    <h4
+                      className={`text-lg font-bold ${
+                        syncProgress.errorCount > 0
+                          ? syncProgress.updatedCount === 0
+                            ? 'text-red-600'
+                            : 'text-amber-600'
+                          : 'text-green-600'
+                      }`}
+                    >
+                      {syncProgress.errorCount > 0
+                        ? syncProgress.updatedCount === 0
+                          ? 'Falha na Sincronização'
+                          : 'Concluída com Alertas'
+                        : 'Sincronização Concluída!'}
+                    </h4>
                     <p className="text-sm text-muted-foreground mt-1">{syncProgress.message}</p>
+                    {syncProgress.lastError && (
+                      <p className="mt-3 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-lg px-3 py-2 w-full break-words">
+                        Último erro: {syncProgress.lastError}
+                      </p>
+                    )}
                   </>
                 )}
 
@@ -858,6 +891,11 @@ const Holerites: React.FC = () => {
                     <AlertCircle className="h-16 w-16 text-yellow-500 mb-2" />
                     <h4 className="text-lg font-bold text-yellow-600">Interrompido</h4>
                     <p className="text-sm text-muted-foreground font-medium">{syncProgress.message}</p>
+                    {syncProgress.lastError && (
+                      <p className="mt-3 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-lg px-3 py-2 w-full break-words">
+                        Último erro: {syncProgress.lastError}
+                      </p>
+                    )}
                   </>
                 )}
               </div>

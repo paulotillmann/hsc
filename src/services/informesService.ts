@@ -4,6 +4,7 @@
 
 import { supabase } from '../lib/supabase';
 import { fetchEmailFromBubble, clearBubbleEmailCache } from './bubbleService';
+import { fetchEmailFromTasy } from './tasyEmailService';
 // @ts-ignore
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { PDFDocument } from 'pdf-lib';
@@ -43,11 +44,19 @@ export async function updateEmailEnviadoEm(id: string): Promise<string> {
 }
 
 export async function updateInformeEmail(id: string, newEmail: string): Promise<void> {
-  const { error } = await supabase
+  const normalizedEmail = newEmail.trim().toLowerCase();
+  const { data, error } = await supabase
     .from('informes')
-    .update({ email: newEmail })
-    .eq('id', id);
+    .update({ email: normalizedEmail || null })
+    .eq('id', id)
+    .select('id');
+
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error(
+      'Permissão negada ou registro não encontrado ao atualizar o e-mail (nenhuma linha foi alterada no banco).'
+    );
+  }
 }
 
 export interface UploadProgress {
@@ -337,8 +346,6 @@ export async function uploadInformePDF(
 // N8N — busca e-mail do colaborador pelo CPF via webhook
 // ─────────────────────────────────────────────────────────────
 
-const N8N_WEBHOOK_URL = 'https://n8n.technocode.site/webhook/colab';
-
 export interface N8nEmailResult {
   id: string;
   nome_completo: string;
@@ -357,28 +364,18 @@ export interface SyncEmailsProgress {
   results: N8nEmailResult[];
 }
 
-export async function fetchEmailFromN8n(cpf: string): Promise<string | null> {
-  try {
-    const response = await fetch(N8N_WEBHOOK_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cpf }),
-    });
-
-    if (!response.ok) return null;
-
-    const text = await response.text();
-    if (!text || text === '""' || text === '') return null;
-
-    const json = JSON.parse(text);
-    // Resposta esperada: { value: [{ EMAIL: "...", ... }], Count: 1 }
-    if (json?.value && Array.isArray(json.value) && json.value.length > 0) {
-      return json.value[0]?.EMAIL ?? null;
-    }
-    return null;
-  } catch {
-    return null;
+export async function fetchEmailFromN8n(
+  cpf: string,
+  abortSignal?: AbortSignal
+): Promise<string | null> {
+  const result = await fetchEmailFromTasy(cpf, abortSignal);
+  if (result.status === 'found') {
+    return result.email;
   }
+  if (result.status === 'error') {
+    console.warn(`[Informe Sync] Erro ao consultar Tasy para ${cpf}: ${result.error}`);
+  }
+  return null;
 }
 
 export async function syncMissingEmailsFromN8n(
@@ -403,7 +400,7 @@ export async function syncMissingEmailsFromN8n(
       results: [...results],
     });
 
-    const emailEncontrado = await fetchEmailFromN8n(informe.cpf);
+    const emailEncontrado = await fetchEmailFromN8n(informe.cpf, abortSignal);
     let atualizado = false;
 
     if (emailEncontrado) {

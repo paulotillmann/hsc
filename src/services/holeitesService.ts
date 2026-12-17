@@ -1,10 +1,11 @@
 // src/services/holeitesService.ts
 // Serviço responsável por toda comunicação com Supabase para a feature de Holerites
 // Processamento de PDF ocorre no browser (pdfjs-dist + pdf-lib)
-// Estrutura do PDF: 1 página = 1 colaborador (conteúdo duplicado por folha — extraímos 1ª ocorrência)
+// Estrutura do PDF: normalmente 1 página = 1 colaborador, com suporte a múltiplas páginas por colaborador (agrupadas por CPF + competência)
 
 import { supabase } from '../lib/supabase';
 import { fetchEmailFromBubble, clearBubbleEmailCache } from './bubbleService';
+import { fetchEmailFromTasy } from './tasyEmailService';
 // @ts-ignore
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { PDFDocument } from 'pdf-lib';
@@ -44,11 +45,19 @@ export async function updateEmailEnviadoEm(id: string): Promise<string> {
 }
 
 export async function updateHoleriteEmail(id: string, email: string): Promise<void> {
-  const { error } = await supabase
+  const normalizedEmail = email.trim().toLowerCase();
+  const { data, error } = await supabase
     .from('holerites')
-    .update({ email })
-    .eq('id', id);
+    .update({ email: normalizedEmail || null })
+    .eq('id', id)
+    .select('id');
+
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error(
+      'Permissão negada ou registro não encontrado ao atualizar o e-mail (nenhuma linha foi alterada no banco).'
+    );
+  }
 }
 
 export interface HoleriteUploadProgress {
@@ -66,9 +75,13 @@ export interface SyncProgress {
   current: number;
   total: number;
   updatedCount: number;
+  unchangedCount: number;
+  notFoundCount: number;
+  errorCount: number;
   percent: number;
   message: string;
   error?: string;
+  lastError?: string;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -160,7 +173,7 @@ function cleanExtractedName(rawName: string): string {
  * O conteúdo de cada página pode aparecer duplicado (recibo).
  * Usamos a primeira ocorrência válida de cada campo.
  */
-function extractDadosHolerite(text: string): ExtractedData {
+export function extractDadosHolerite(text: string): ExtractedData {
   // 1. CPF: "CPF: XXX.XXX.XXX-XX" (com tolerância a pontuação/espaços)
   let cpf: string | null = null;
   const cpfRawMatch = text.match(/CPF[:\s]*([\d\s.-]+)/i);
@@ -175,30 +188,54 @@ function extractDadosHolerite(text: string): ExtractedData {
   // 2. Mês/Ano e Detecção Especial de Décimo Terceiro Salário
   let mesAno: string | null = null;
 
-  // Busca competência no cabeçalho (ex: "11/2026 13o Salário Adiantamento", "Araguari - MG 09/2026 Mensal")
-  const mesAnoHeadMatch = text.match(/(?:Araguari\s*[-–]\s*MG\s+)?\b(0[1-9]|1[0-2])\/(20\d{2})\b/i);
+  // Busca competência no cabeçalho junto com o rótulo da folha na mesma linha
+  // Ex: "11/2026 13o Salário Adiantamento", "12/2026 13o Salário Integral", "Araguari - MG 09/2026 Mensal"
+  // Evita confundir com datas DD/MM/YYYY (ex: data de admissão)
+  const mesAnoHeadMatch = text.match(/(?:Araguari\s*[-–]\s*MG\s+|(?:^|[^\d/]))(0[1-9]|1[0-2])\/(20\d{2})\b([^\n]{0,50})/i);
   const fallbackYearMatch = text.match(/\b(20\d{2})\b/);
+  const detectedMonth = mesAnoHeadMatch ? mesAnoHeadMatch[1] : null;
   const detectedYear = mesAnoHeadMatch ? mesAnoHeadMatch[2] : (fallbackYearMatch ? fallbackYearMatch[1] : null);
+  const headerSuffix = mesAnoHeadMatch ? mesAnoHeadMatch[3] : '';
 
-  // Verificação de 13º Salário
-  const is13oAdiantamento = /13[ºo\u00ba]?\s*(?:Sal[aá]rio\s*)?Adiantamento/i.test(text) ||
-                            /13[ºo\u00ba]?\s*Sal\.?\s*Adto/i.test(text) ||
-                            /1[ªa\u00aa]\s*Parcela\s*(?:do\s*)?13[ºo\u00ba]?/i.test(text) ||
-                            /13[ºo\u00ba]?\s*Sal[aá]rio.*1[ªa\u00aa]\s*Parcela/i.test(text);
+  const is13oAdiantamentoPattern = (value: string) =>
+    /13[ºo°\u00ba]?\s*(?:Sal[aá]rio\s*)?Adiantamento/i.test(value) ||
+    /13[ºo°\u00ba]?\s*Sal\.?\s*Adto/i.test(value) ||
+    /Adiantamento\s*(?:do\s*)?13[ºo°\u00ba]?/i.test(value) ||
+    /1[ªa\u00aa]\s*Parcela\s*(?:do\s*)?13[ºo°\u00ba]?/i.test(value) ||
+    /13[ºo°\u00ba]?\s*Sal[aá]rio[^\n]*1[ªa\u00aa]\s*Parcela/i.test(value);
 
-  const is13oFinal = /13[ºo\u00ba]?\s*(?:Sal[aá]rio\s*)?(?:Integral|Quita[çc][aã]o|Final|2[ªa\u00aa]\s*Parcela)/i.test(text) ||
-                     /2[ªa\u00aa]\s*Parcela\s*(?:do\s*)?13[ºo\u00ba]?/i.test(text) ||
-                     /13[ºo\u00ba]?\s*Sal[aá]rio.*2[ªa\u00aa]\s*Parcela/i.test(text);
+  const is13oFinalPattern = (value: string) =>
+    /13[ºo°\u00ba]?\s*(?:Sal[aá]rio\s*)?(?:Integral|Quita[çc][aã]o|Final|2[ªa\u00aa]\s*Parcela)/i.test(value) ||
+    /2[ªa\u00aa]\s*Parcela\s*(?:do\s*)?13[ºo°\u00ba]?/i.test(value) ||
+    /13[ºo°\u00ba]?\s*Sal[aá]rio[^\n]*2[ªa\u00aa]\s*Parcela/i.test(value);
 
-  if (detectedYear && is13oAdiantamento) {
-    mesAno = `1ª Parcela Décimo ${detectedYear}`;
-  } else if (detectedYear && is13oFinal) {
+  const isHeaderMensal = /\bMensal\b/i.test(headerSuffix);
+  const isHeader13oFinal = is13oFinalPattern(headerSuffix);
+  const isHeader13oAdto = is13oAdiantamentoPattern(headerSuffix);
+  const isHeader13oGeneric = /13[ºo°\u00ba]?\s*Sal[aá]rio/i.test(headerSuffix);
+
+  if (detectedYear && isHeaderMensal && detectedMonth) {
+    // Folha mensal explícita no cabeçalho (não confundir com rubricas de 13º no corpo)
+    mesAno = `${detectedMonth}/${detectedYear}`;
+  } else if (detectedYear && isHeader13oFinal) {
     mesAno = `2ª Parcela Décimo ${detectedYear}`;
+  } else if (detectedYear && isHeader13oAdto) {
+    mesAno = `1ª Parcela Décimo ${detectedYear}`;
+  } else if (detectedYear && isHeader13oGeneric) {
+    mesAno = detectedMonth === '11'
+      ? `1ª Parcela Décimo ${detectedYear}`
+      : `2ª Parcela Décimo ${detectedYear}`;
+  } else if (detectedYear && is13oFinalPattern(text)) {
+    // Prioriza 2ª parcela sobre adiantamento no texto completo, pois a 2ª parcela
+    // normalmente contém rubrica de desconto "Adiantamento 13º Salário" no corpo.
+    mesAno = `2ª Parcela Décimo ${detectedYear}`;
+  } else if (detectedYear && is13oAdiantamentoPattern(text)) {
+    mesAno = `1ª Parcela Décimo ${detectedYear}`;
   } else if (mesAnoHeadMatch) {
     mesAno = `${mesAnoHeadMatch[1]}/${mesAnoHeadMatch[2]}`;
   } else {
     // Fallback geral para formato MM/YYYY
-    const mesAnoMatch = text.match(/\b(0[1-9]|1[0-2])\/?(20\d{2})\b/);
+    const mesAnoMatch = text.match(/(?:^|[^\d/])(0[1-9]|1[0-2])\/?(20\d{2})\b/);
     if (mesAnoMatch) {
       mesAno = `${mesAnoMatch[1]}/${mesAnoMatch[2]}`;
     }
@@ -378,42 +415,29 @@ export async function uploadHoleritePDF(
   const results: HoleriteRecord[] = [];
   const skippedPages: { page: number; reason: string; cpf?: string; nome?: string }[] = [];
 
-  // Acumuladores em lote (evita N+1 sem sobrescrever email existente com null)
-  const DB_BATCH_SIZE = 50;
-  const pendingWithEmail: Record<string, unknown>[] = [];
-  const pendingWithoutEmail: Record<string, unknown>[] = [];
+  interface GroupedHolerite {
+    cpf: string;
+    nomeCompleto: string;
+    mesAno: string;
+    totalLiquido: number | null;
+    paginas: number[];
+    seenNormalizedTexts: Set<string>;
+  }
 
-  const flushHoleriteBatches = async () => {
-    for (const batch of [pendingWithEmail, pendingWithoutEmail]) {
-      if (batch.length === 0) continue;
-      const chunk = batch.splice(0, batch.length);
-      const { data: savedRows, error: dbError } = await supabase
-        .from('holerites')
-        .upsert(chunk, { onConflict: 'cpf,mes_ano' })
-        .select();
+  // ── ETAPA 1: Extrair todas as páginas e agrupar por chave única (cpf + mes_ano) ──
+  // Evita sobrescrita no Storage quando um colaborador ocupa mais de 1 página (ex: 13º salário com muitas verbas)
+  // e impede duplicidade de (cpf, mes_ano) no mesmo lote de upsert (erro PostgreSQL 21000).
+  const groupedMap = new Map<string, GroupedHolerite>();
 
-      if (dbError) {
-        const msg = `Erro ao salvar lote de holerites: ${dbError.message}`;
-        console.error('[Holerite]', msg);
-        throw new Error(msg);
-      }
-      if (savedRows) {
-        results.push(...(savedRows as HoleriteRecord[]));
-      }
-    }
-  };
-
-  // ── Loop: 1 página = 1 colaborador ──
   for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
     if (abortSignal?.aborted) {
-      await flushHoleriteBatches();
-      console.log('[Holerite] Processo abortado pelo usuário.');
+      console.log('[Holerite] Processo abortado pelo usuário durante a leitura.');
       onProgress({
         stage: 'interrupted',
-        current: results.length,
+        current: 0,
         total: totalPages,
         percent: 100,
-        message: `Importação interrompida. ${results.length} de ${totalPages} foram salvos.`,
+        message: 'Importação interrompida durante a análise do PDF.',
         skippedPages,
       });
       return results;
@@ -422,6 +446,7 @@ export async function uploadHoleritePDF(
     // ── 1. Extrair texto da página ──
     const page = await pdfDoc.getPage(pageNum);
     const text = await getPageText(page);
+    let effectiveText = text;
     let { cpf, nomeCompleto, mesAno, totalLiquido } = extractDadosHolerite(text);
 
     // Se uma competência foi forçada na modal pelo usuário, usamos ela
@@ -445,6 +470,7 @@ export async function uploadHoleritePDF(
         console.log(`[Holerite] OCR concluído para Página ${pageNum}`);
         const ocrData = extractDadosHolerite(ocrText);
         if (ocrData.cpf && ocrData.nomeCompleto) {
+          effectiveText = ocrText;
           cpf = ocrData.cpf;
           nomeCompleto = ocrData.nomeCompleto;
           mesAno = (forcedMesAno && forcedMesAno !== 'auto') ? forcedMesAno : ocrData.mesAno;
@@ -463,7 +489,7 @@ export async function uploadHoleritePDF(
       if (!cpf) reasons.push('CPF não encontrado');
       if (!nomeCompleto) reasons.push('Nome não encontrado');
       if (!mesAno) reasons.push('Mês/Ano não encontrado');
-      
+
       skippedPages.push({
         page: pageNum,
         reason: reasons.join(', '),
@@ -482,11 +508,118 @@ export async function uploadHoleritePDF(
       message: `Extraindo: ${nomeCompleto}`,
     });
 
-    // ── 2. Gerar subPDF (somente esta página) ──
-    const srcPdf  = await PDFDocument.load(arrayBuffer.slice(0));
-    const subPdf  = await PDFDocument.create();
-    const [copied] = await subPdf.copyPages(srcPdf, [pageNum - 1]);
-    subPdf.addPage(copied);
+    const normalizedText = effectiveText.replace(/\s+/g, ' ').trim();
+    const conflictKey = `${cpf}::${mesAno}`;
+    const existing = groupedMap.get(conflictKey);
+
+    if (existing) {
+      // Se for uma cópia idêntica da mesma página, ignora para não duplicar páginas no PDF individual
+      if (normalizedText.length > 0 && existing.seenNormalizedTexts.has(normalizedText)) {
+        console.log(`[Holerite] Página ${pageNum} duplicada idêntica para ${nomeCompleto} (${cpf} / ${mesAno}), ignorando cópia.`);
+      } else {
+        console.log(`[Holerite] Página ${pageNum} agrupada ao colaborador ${existing.nomeCompleto} (${cpf} / ${mesAno}).`);
+        existing.paginas.push(pageNum);
+        if (normalizedText.length > 0) {
+          existing.seenNormalizedTexts.add(normalizedText);
+        }
+        if (totalLiquido !== null && (existing.totalLiquido === null || existing.totalLiquido === 0 || totalLiquido > 0)) {
+          existing.totalLiquido = totalLiquido;
+        }
+      }
+    } else {
+      const seenNormalizedTexts = new Set<string>();
+      if (normalizedText.length > 0) {
+        seenNormalizedTexts.add(normalizedText);
+      }
+      groupedMap.set(conflictKey, {
+        cpf,
+        nomeCompleto,
+        mesAno,
+        totalLiquido,
+        paginas: [pageNum],
+        seenNormalizedTexts,
+      });
+    }
+  }
+
+  const groupedEntries = Array.from(groupedMap.values());
+  const totalColaboradores = groupedEntries.length;
+  console.log(`[Holerite] Total de colaboradores únicos agrupados: ${totalColaboradores} (a partir de ${totalPages} páginas)`);
+
+  if (totalColaboradores === 0) {
+    onProgress({
+      stage: 'done',
+      current: 0,
+      total: totalPages,
+      percent: 100,
+      message: 'Nenhum holerite válido encontrado no arquivo PDF.',
+      skippedPages,
+    });
+    return results;
+  }
+
+  // Acumuladores em lote (evita N+1 sem sobrescrever email existente com null)
+  const DB_BATCH_SIZE = 50;
+  const pendingWithEmail: Record<string, unknown>[] = [];
+  const pendingWithoutEmail: Record<string, unknown>[] = [];
+
+  // Deduplicação defensiva por chave de conflito (cpf, mes_ano) antes de cada upsert em lote
+  const dedupeBatchByConflictKey = (rows: Record<string, unknown>[]): Record<string, unknown>[] => {
+    const map = new Map<string, Record<string, unknown>>();
+    for (const row of rows) {
+      map.set(`${String(row.cpf ?? '')}::${String(row.mes_ano ?? '')}`, row);
+    }
+    return Array.from(map.values());
+  };
+
+  const flushHoleriteBatches = async () => {
+    for (const batch of [pendingWithEmail, pendingWithoutEmail]) {
+      if (batch.length === 0) continue;
+      const chunk = dedupeBatchByConflictKey(batch.splice(0, batch.length));
+      const { data: savedRows, error: dbError } = await supabase
+        .from('holerites')
+        .upsert(chunk, { onConflict: 'cpf,mes_ano' })
+        .select();
+
+      if (dbError) {
+        const msg = `Erro ao salvar lote de holerites: ${dbError.message}`;
+        console.error('[Holerite]', msg);
+        throw new Error(msg);
+      }
+      if (savedRows) {
+        results.push(...(savedRows as HoleriteRecord[]));
+      }
+    }
+  };
+
+  // Carrega o PDF fonte uma única vez para gerar os subPDFs individuais
+  const srcPdf = await PDFDocument.load(arrayBuffer.slice(0));
+
+  // ── ETAPA 2: Gerar subPDF (com todas as páginas do colaborador), subir no Storage e persistir em lotes ──
+  for (let i = 0; i < totalColaboradores; i++) {
+    if (abortSignal?.aborted) {
+      await flushHoleriteBatches();
+      console.log('[Holerite] Processo abortado pelo usuário.');
+      onProgress({
+        stage: 'interrupted',
+        current: results.length,
+        total: totalColaboradores,
+        percent: 100,
+        message: `Importação interrompida. ${results.length} de ${totalColaboradores} foram salvos.`,
+        skippedPages,
+      });
+      return results;
+    }
+
+    const entry = groupedEntries[i];
+    const currentIdx = i + 1;
+    const { cpf, nomeCompleto, mesAno, totalLiquido, paginas } = entry;
+
+    // ── 2. Gerar subPDF com todas as páginas pertencentes ao colaborador ──
+    const subPdf = await PDFDocument.create();
+    const pageIndices = paginas.map(p => p - 1);
+    const copiedPages = await subPdf.copyPages(srcPdf, pageIndices);
+    copiedPages.forEach(p => subPdf.addPage(p));
     const subBytes = await subPdf.save();
 
     // ── 3. Nomes de arquivo e path no Storage ──
@@ -496,17 +629,17 @@ export async function uploadHoleritePDF(
     const pdfFilename = `HOLERITE_${safeCpf}_${safeName}.pdf`;
     const storagePath = `${safeMesAno}/${pdfFilename}`;
 
-    const pctUpload = 45 + Math.round((pageNum / totalPages) * 40); // 45 → 85%
+    const pctUpload = 45 + Math.round((currentIdx / totalColaboradores) * 50); // 45 → 95%
     onProgress({
       stage: 'uploading',
-      current: pageNum,
-      total: totalPages,
+      current: currentIdx,
+      total: totalColaboradores,
       percent: pctUpload,
       message: `Enviando: ${nomeCompleto}`,
     });
 
     // ── 4. Upload para Supabase Storage ──
-    console.log(`[Holerite] Enviando para storage: ${storagePath}`);
+    console.log(`[Holerite] Enviando para storage: ${storagePath} (páginas: ${paginas.join(', ')})`);
     const { error: storageError } = await supabase.storage
       .from('holerites-pdfs')
       .upload(storagePath, subBytes, {
@@ -517,7 +650,7 @@ export async function uploadHoleritePDF(
     if (storageError) {
       const msg = `Erro no Storage para "${nomeCompleto}": ${storageError.message}`;
       console.error('[Holerite]', msg);
-      onProgress({ stage: 'error', current: pageNum, total: totalPages, percent: pctUpload, message: '', error: msg });
+      onProgress({ stage: 'error', current: currentIdx, total: totalColaboradores, percent: pctUpload, message: '', error: msg });
       throw new Error(msg);
     }
 
@@ -527,8 +660,8 @@ export async function uploadHoleritePDF(
     // ── 6. Enriquecer e-mail via Bubble API ──
     onProgress({
       stage: 'saving',
-      current: pageNum,
-      total: totalPages,
+      current: currentIdx,
+      total: totalColaboradores,
       percent: pctUpload,
       message: `Buscando e-mail: ${nomeCompleto}`,
     });
@@ -536,14 +669,14 @@ export async function uploadHoleritePDF(
 
     // ── 7. Upsert em public.holerites ──
     // Preserva e-mail existente se Bubble não retornar (não inclui campo null no payload)
-    console.log(`[Holerite] Salvando: ${nomeCompleto} (${cpf}) | ${mesAno} | e-mail: ${emailFromBubble ?? '(não encontrado)'}`);
+    console.log(`[Holerite] Salvando: ${nomeCompleto} (${cpf}) | ${mesAno} | páginas: [${paginas.join(', ')}] | e-mail: ${emailFromBubble ?? '(não encontrado)'}`);
 
     const upsertPayload: Record<string, unknown> = {
       nome_completo: nomeCompleto,
       cpf,
       mes_ano:       mesAno,
       total_liquido: totalLiquido,
-      paginas:       [pageNum],
+      paginas,
       pdf_url:       pdfUrl,
       pdf_filename:  pdfFilename,
       uploaded_by:   uploadedBy,
@@ -567,7 +700,7 @@ export async function uploadHoleritePDF(
   onProgress({
     stage: 'done',
     current: results.length,
-    total: totalPages,
+    total: totalColaboradores,
     percent: 100,
     message: `${results.length} holerites importados com sucesso!`,
     skippedPages,
@@ -580,6 +713,23 @@ export async function uploadHoleritePDF(
 // SYNC EMAILS — Sincroniza e-mails em lote via webhook n8n
 // ─────────────────────────────────────────────────────────────
 
+const SYNC_THROTTLE_MS = 150;
+
+function waitAbortable(ms: number, abortSignal?: AbortSignal): Promise<void> {
+  if (!ms || abortSignal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      abortSignal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function syncEmailsWithN8n(
   records: HoleriteRecord[],
   onProgress: (p: SyncProgress) => void,
@@ -587,12 +737,19 @@ export async function syncEmailsWithN8n(
 ): Promise<number> {
   const total = records.length;
   let updatedCount = 0;
+  let unchangedCount = 0;
+  let notFoundCount = 0;
+  let errorCount = 0;
+  let lastError: string | undefined;
 
   onProgress({
     stage: 'syncing',
     current: 0,
     total,
     updatedCount,
+    unchangedCount,
+    notFoundCount,
+    errorCount,
     percent: 0,
     message: 'Iniciando sincronização...',
   });
@@ -604,65 +761,93 @@ export async function syncEmailsWithN8n(
         current: i,
         total,
         updatedCount,
+        unchangedCount,
+        notFoundCount,
+        errorCount,
         percent: 100,
-        message: `Sincronização interrompida. ${updatedCount} e-mails atualizados.`,
+        message: `Sincronização interrompida. ${updatedCount} atualizados${errorCount > 0 ? `, ${errorCount} erros` : ''}.`,
+        lastError,
       });
       return updatedCount;
     }
 
     const record = records[i];
-    const cpfClean = record.cpf.replace(/\D/g, '');
-
     const pct = Math.round(((i + 1) / total) * 100);
+
     onProgress({
       stage: 'syncing',
       current: i + 1,
       total,
       updatedCount,
+      unchangedCount,
+      notFoundCount,
+      errorCount,
       percent: pct,
       message: `Verificando: ${record.nome_completo}`,
+      lastError,
     });
 
-    try {
-      const response = await fetch('https://n8n.technocode.site/webhook/colab', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cpf: cpfClean }),
-      });
+    const lookup = await fetchEmailFromTasy(record.cpf, abortSignal);
 
-      if (response.ok) {
-        const text = await response.text();
-        if (text && text.trim() !== '') {
-          try {
-            const data = JSON.parse(text);
-            if (Array.isArray(data) && data.length > 0) {
-              const emailFromN8n = data[0].EMAIL;
-              if (emailFromN8n && typeof emailFromN8n === 'string' && emailFromN8n.trim() !== '') {
-                const newEmail = emailFromN8n.trim().toLowerCase();
-                // Só atualiza se o e-mail for diferente do atual
-                if (newEmail !== record.email) {
-                  await updateHoleriteEmail(record.id, newEmail);
-                  updatedCount++;
-                }
-              }
-            }
-          } catch (e) {
-            console.warn(`[Holerite Sync] Falha ao fazer parse do JSON para CPF ${cpfClean}:`, e);
-          }
+    if (abortSignal?.aborted) {
+      onProgress({
+        stage: 'interrupted',
+        current: i,
+        total,
+        updatedCount,
+        unchangedCount,
+        notFoundCount,
+        errorCount,
+        percent: 100,
+        message: `Sincronização interrompida. ${updatedCount} atualizados${errorCount > 0 ? `, ${errorCount} erros` : ''}.`,
+        lastError,
+      });
+      return updatedCount;
+    }
+
+    if (lookup.status === 'found') {
+      const currentEmail = (record.email ?? '').trim().toLowerCase();
+      if (lookup.email !== currentEmail) {
+        try {
+          await updateHoleriteEmail(record.id, lookup.email);
+          updatedCount++;
+        } catch (err: unknown) {
+          errorCount++;
+          lastError = err instanceof Error ? err.message : 'Erro ao atualizar e-mail no banco.';
+          console.error(`[Holerite Sync] Falha ao salvar e-mail para ${record.cpf}:`, err);
         }
+      } else {
+        unchangedCount++;
       }
-    } catch (err) {
-      console.warn(`[Holerite Sync] Erro na requisição para CPF ${cpfClean}:`, err);
+    } else if (lookup.status === 'not_found') {
+      notFoundCount++;
+    } else {
+      errorCount++;
+      lastError = lookup.error;
+      console.warn(`[Holerite Sync] Erro ao consultar Tasy para ${record.cpf}: ${lookup.error}`);
+    }
+
+    if (i < total - 1 && !abortSignal?.aborted) {
+      await waitAbortable(SYNC_THROTTLE_MS, abortSignal);
     }
   }
+
+  const summaryParts = [`${updatedCount} atualizados`];
+  if (unchangedCount > 0) summaryParts.push(`${unchangedCount} já atualizados`);
+  if (notFoundCount > 0) summaryParts.push(`${notFoundCount} sem e-mail no Tasy`);
+  if (errorCount > 0) summaryParts.push(`${errorCount} com erro`);
 
   onProgress({
     stage: 'done',
     current: total,
     total,
     updatedCount,
+    unchangedCount,
+    notFoundCount,
+    errorCount,
     percent: 100,
-    message: `Sincronização concluída! ${updatedCount} e-mails atualizados.`,
+    message: `Sincronização concluída: ${summaryParts.join(' · ')}.`,
+    lastError,
   });
 
   return updatedCount;
