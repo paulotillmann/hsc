@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Search, User, Building, QrCode, Badge as BadgeIcon, Clock, Save, Loader2, UserCircle2, CheckCircle2 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
-import { buscarPacientes, Paciente } from '../../services/pacienteService';
+import { buscarPacientes, temCachePacientesValido, Paciente } from '../../services/pacienteService';
 import { inserirVisita, obterProximoCracha } from '../../services/visitaService';
 
 interface NovaVisitaModalProps {
@@ -55,6 +55,9 @@ export default function NovaVisitaModal({ isOpen, onClose, visitanteId, visitant
       
       if (isTerceiroRoute) {
         carregarSetores();
+      } else {
+        // Pré-aquece o cache de pacientes internados ao abrir o modal para busca instantânea
+        void buscarPacientes();
       }
 
       // Reset form
@@ -79,25 +82,35 @@ export default function NovaVisitaModal({ isOpen, onClose, visitanteId, visitant
     }
   };
 
-  // Busca de Pacientes
+  // Busca de Pacientes (instantânea quando em cache, debounce curto caso precise buscar no banco)
   useEffect(() => {
+    let active = true;
+    const debounceMs = temCachePacientesValido() ? 80 : 250;
+
     const delayDebounceFn = setTimeout(async () => {
-      if (pacienteBusca.length >= 3 && !pacienteSelecionado) {
+      if (pacienteBusca.trim().length >= 3 && !pacienteSelecionado) {
         setBuscandoPacientes(true);
         try {
           const res = await buscarPacientes(pacienteBusca);
-          setPacientesResultados(res);
+          if (active) {
+            setPacientesResultados(res);
+          }
         } catch (error) {
           console.error(error);
         } finally {
-          setBuscandoPacientes(false);
+          if (active) {
+            setBuscandoPacientes(false);
+          }
         }
       } else {
         setPacientesResultados([]);
       }
-    }, 500);
+    }, debounceMs);
 
-    return () => clearTimeout(delayDebounceFn);
+    return () => {
+      active = false;
+      clearTimeout(delayDebounceFn);
+    };
   }, [pacienteBusca, pacienteSelecionado]);
 
   const carregarProximoCracha = async () => {

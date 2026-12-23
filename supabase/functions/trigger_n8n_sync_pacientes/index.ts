@@ -9,7 +9,7 @@ Deno.serve(async (req: Request) => {
   const corsHeaders = getCorsHeaders(req, 'POST, OPTIONS');
 
   const auth = await requireCronOrUser(req, {
-    moduleSlugs: ['pacientes-internados', 'internacao'],
+    moduleSlugs: ['pacientes-internados', 'internacao', 'recepcao'],
   });
   if (!auth.ok) {
     return new Response(JSON.stringify({ error: auth.error || 'Acesso não autorizado.' }), {

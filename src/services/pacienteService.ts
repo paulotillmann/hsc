@@ -28,7 +28,20 @@ let cacheTimestamp = 0;
 let lastEdgeSyncTimestamp = 0;
 let isEdgeSyncing = false;
 let forceEdgeSync = false;
+let inFlightLoad: Promise<Paciente[]> | null = null;
 const CACHE_DURATION = 5 * 60 * 1000; // 5 minutos de cache
+
+function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export function temCachePacientesValido(): boolean {
+  return Boolean(cachedPacientes && Date.now() - cacheTimestamp <= CACHE_DURATION);
+}
 
 /**
  * Extrai a data (YYYY-MM-DD) de uma string ISO ou timestamp do banco
@@ -88,17 +101,29 @@ function mapDbRowToPaciente(item: any, index: number): Paciente {
  * Consulta os pacientes internados ativos diretamente na tabela `pacientes_internados` do Supabase
  */
 async function carregarPacientesDoBanco(): Promise<Paciente[]> {
-  const { data, error } = await supabase
-    .from('pacientes_internados')
-    .select('*')
-    .eq('ativo', true)
-    .order('nome_idade', { ascending: true });
-
-  if (error) {
-    throw error;
+  if (inFlightLoad) {
+    return inFlightLoad;
   }
 
-  return (data || []).map((item, index) => mapDbRowToPaciente(item, index));
+  inFlightLoad = (async () => {
+    const { data, error } = await supabase
+      .from('pacientes_internados')
+      .select('*')
+      .eq('ativo', true)
+      .order('nome_idade', { ascending: true });
+
+    if (error) {
+      throw error;
+    }
+
+    return (data || []).map((item, index) => mapDbRowToPaciente(item, index));
+  })();
+
+  try {
+    return await inFlightLoad;
+  } finally {
+    inFlightLoad = null;
+  }
 }
 
 /**
@@ -161,8 +186,8 @@ export async function buscarPacientes(query?: string): Promise<Paciente[]> {
       return cachedPacientes || [];
     }
 
-    const q = query.toLowerCase().trim();
-    return (cachedPacientes || []).filter(p => p.nome.toLowerCase().includes(q));
+    const q = normalizeSearchText(query);
+    return (cachedPacientes || []).filter(p => normalizeSearchText(p.nome).includes(q));
   } catch (error) {
     console.error('[PacienteService] Erro ao buscar pacientes:', error);
     return cachedPacientes || [];

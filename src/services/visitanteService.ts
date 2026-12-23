@@ -65,6 +65,9 @@ const BUBBLE_LIMIT = 50; // reduzido para não dar timeout (Failed to fetch)
 // CRUD — Supabase
 // ─────────────────────────────────────────────────────────────────────────────
 
+const VISITANTE_LIST_COLUMNS =
+  'id, nome, documento, cidade, endereco, telefone, foto_url, ativo, bloqueado, motivo_bloqueio, terceiro';
+
 /** Lista todos os visitantes ativos, ordenados por nome */
 export async function listarVisitantes(opts?: {
   busca?: string;
@@ -74,15 +77,21 @@ export async function listarVisitantes(opts?: {
   perPage?: number;
   orderBy?: string;
   orderAsc?: boolean;
+  signal?: AbortSignal;
 }): Promise<{ data: Visitante[]; count: number }> {
   const page = opts?.page ?? 1;
   const perPage = opts?.perPage ?? 50;
   const from = (page - 1) * perPage;
   const to = from + perPage - 1;
 
+  // Sanitiza caracteres reservados do filtro .or() do PostgREST
+  const buscaLimpa = (opts?.busca ?? '').trim().replace(/[,()]/g, ' ').replace(/\s+/g, ' ');
+  const temFiltro = buscaLimpa.length > 0 || Boolean(opts?.cidade);
+
+  // Sem filtro/busca em tabelas grandes (~50k+), usa count 'estimated' para evitar full count scan
   let query = supabase
     .from('visitantes')
-    .select('*', { count: 'exact' })
+    .select(VISITANTE_LIST_COLUMNS, { count: temFiltro ? 'exact' : 'estimated' })
     .eq('ativo', true)
     .eq('terceiro', opts?.terceiro ?? false)
     .neq('nome', '')
@@ -90,17 +99,23 @@ export async function listarVisitantes(opts?: {
     .order(opts?.orderBy || 'nome', { ascending: opts?.orderAsc ?? true })
     .range(from, to);
 
-  if (opts?.busca) {
-    query = query.or(`nome.ilike.%${opts.busca}%,documento.ilike.%${opts.busca}%,telefone.ilike.%${opts.busca}%`);
+  if (buscaLimpa.length > 0) {
+    query = query.or(
+      `nome.ilike.%${buscaLimpa}%,documento.ilike.%${buscaLimpa}%,telefone.ilike.%${buscaLimpa}%`
+    );
   }
 
   if (opts?.cidade) {
     query = query.eq('cidade', opts.cidade);
   }
 
+  if (opts?.signal) {
+    query = query.abortSignal(opts.signal);
+  }
+
   const { data, error, count } = await query;
   if (error) throw error;
-  return { data: data as Visitante[], count: count ?? 0 };
+  return { data: (data ?? []) as Visitante[], count: count ?? 0 };
 }
 
 /** Lista cidades distintas dos visitantes ativos para popular o filtro */

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Search, ChevronLeft, ChevronRight, RefreshCw, Loader2, UserCircle2, X, ArrowUp, ArrowDown, History, LogOut, Printer } from 'lucide-react';
 import { buscarPacientes, limparCachePacientes, Paciente } from '../../services/pacienteService';
@@ -26,7 +26,7 @@ export default function Pacientes() {
 
   useEffect(() => {
     loadData();
-  }, [searchTerm]);
+  }, []);
 
   const loadData = async (forceRefresh = false) => {
     setLoading(true);
@@ -35,12 +35,12 @@ export default function Pacientes() {
     }
     try {
       const [data, contagens] = await Promise.all([
-        buscarPacientes(searchTerm),
+        buscarPacientes(),
         buscarContagemVisitasAbertas()
       ]);
       setPacientes(data);
       setVisitasAbertas(contagens);
-      setCurrentPage(1); // Volta para a primeira página ao pesquisar
+      setCurrentPage(1);
     } catch (err) {
       console.error('Erro ao carregar pacientes:', err);
     } finally {
@@ -57,26 +57,44 @@ export default function Pacientes() {
     }
   };
 
-  // Ordenação e Paginação
-  const sortedPacientes = [...pacientes].sort((a, b) => {
-    let valA = '';
-    let valB = '';
+  // Filtragem local instantânea (sem chamadas ao banco a cada tecla) + Ordenação memoizada
+  const sortedPacientes = useMemo(() => {
+    const normalizedQuery = searchTerm
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
 
-    if (sortField === 'nome') {
-      valA = a.nome?.toLowerCase() || '';
-      valB = b.nome?.toLowerCase() || '';
-    } else if (sortField === 'clinica') {
-      valA = a.clinica?.toLowerCase() || '';
-      valB = b.clinica?.toLowerCase() || '';
-    } else if (sortField === 'data_internacao') {
-      valA = a.data_internacao || '';
-      valB = b.data_internacao || '';
-    }
+    const filtered = normalizedQuery
+      ? pacientes.filter((p) => {
+          const nomeNorm = (p.nome || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+          return nomeNorm.includes(normalizedQuery);
+        })
+      : pacientes;
 
-    if (valA < valB) return sortOrder === 'asc' ? -1 : 1;
-    if (valA > valB) return sortOrder === 'asc' ? 1 : -1;
-    return 0;
-  });
+    return [...filtered].sort((a, b) => {
+      let valA = '';
+      let valB = '';
+
+      if (sortField === 'nome') {
+        valA = a.nome?.toLowerCase() || '';
+        valB = b.nome?.toLowerCase() || '';
+      } else if (sortField === 'clinica') {
+        valA = a.clinica?.toLowerCase() || '';
+        valB = b.clinica?.toLowerCase() || '';
+      } else if (sortField === 'data_internacao') {
+        valA = a.data_internacao || '';
+        valB = b.data_internacao || '';
+      }
+
+      if (valA < valB) return sortOrder === 'asc' ? -1 : 1;
+      if (valA > valB) return sortOrder === 'asc' ? 1 : -1;
+      return 0;
+    });
+  }, [pacientes, searchTerm, sortField, sortOrder]);
 
   const indexOfLastItem = currentPage * itemsPerPage;
   const indexOfFirstItem = indexOfLastItem - itemsPerPage;
@@ -169,12 +187,18 @@ export default function Pacientes() {
               type="text"
               placeholder="Pesquisar por nome do paciente..."
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setCurrentPage(1);
+              }}
               className="w-full bg-background border border-border rounded-md pl-9 pr-10 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary transition-all"
             />
             {searchTerm && (
               <button
-                onClick={() => setSearchTerm('')}
+                onClick={() => {
+                  setSearchTerm('');
+                  setCurrentPage(1);
+                }}
                 className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground hover:text-foreground transition-colors"
               >
                 <X className="h-4 w-4" />
@@ -182,7 +206,7 @@ export default function Pacientes() {
             )}
           </div>
           <div className="text-xs text-muted-foreground font-medium">
-            Exibindo {pacientes.length} pacientes encontrados
+            Exibindo {sortedPacientes.length} pacientes encontrados
           </div>
         </div>
 
@@ -320,7 +344,7 @@ export default function Pacientes() {
         {!loading && totalPages > 1 && (
           <div className="p-4 border-t border-border bg-muted/10 flex items-center justify-between">
             <div className="text-xs text-muted-foreground">
-              Mostrando <span className="font-medium text-foreground">{indexOfFirstItem + 1}</span> a <span className="font-medium text-foreground">{Math.min(indexOfLastItem, pacientes.length)}</span> de <span className="font-medium text-foreground">{pacientes.length}</span> pacientes
+              Mostrando <span className="font-medium text-foreground">{indexOfFirstItem + 1}</span> a <span className="font-medium text-foreground">{Math.min(indexOfLastItem, sortedPacientes.length)}</span> de <span className="font-medium text-foreground">{sortedPacientes.length}</span> pacientes
             </div>
             <div className="flex items-center gap-2">
               <button

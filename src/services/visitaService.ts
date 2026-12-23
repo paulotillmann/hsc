@@ -594,6 +594,22 @@ export async function registrarSaidaLoteVisitantes(onProgress?: (p: SaidaLotePro
 }
 
 export async function buscarContagemVisitasAbertas(): Promise<Record<string, { visitante: number, acompanhante: number }>> {
+  // Tenta primeiro a RPC agregada no PostgreSQL (mais rápida e sem limite de 1.000 linhas)
+  const { data: rpcData, error: rpcError } = await supabase.rpc('get_contagem_visitas_abertas');
+
+  if (!rpcError && Array.isArray(rpcData)) {
+    const result: Record<string, { visitante: number, acompanhante: number }> = {};
+    for (const row of rpcData as Array<{ paciente: string; visitantes: number; acompanhantes: number }>) {
+      if (!row.paciente) continue;
+      result[row.paciente] = {
+        visitante: Number(row.visitantes) || 0,
+        acompanhante: Number(row.acompanhantes) || 0,
+      };
+    }
+    return result;
+  }
+
+  // Fallback caso a migration da RPC ainda não tenha sido aplicada no banco
   const { data, error } = await supabase
     .from('visitas')
     .select('paciente, identificado_como')
