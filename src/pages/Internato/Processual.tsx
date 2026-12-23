@@ -325,7 +325,7 @@ const Processual: React.FC = () => {
       setObservacao('');
       setCenario(especialidadeAtiva.cenarios.length === 1 ? especialidadeAtiva.cenarios[0] : '');
     }
-  }, [avaliacaoExistenteDoDia?.id, selectedAlunoId, dataAvaliacao, especialidadeAtiva?.modeloKey]);
+  }, [avaliacaoExistenteDoDia?.id, avaliacaoExistenteDoDia?.updated_at, selectedAlunoId, dataAvaliacao, especialidadeAtiva?.modeloKey]);
 
   // ── 6. Cálculo em tempo real do Total do Dia ───────────────────────────────
   const { totalDoDia, itensRespondidosCount, totalItens } = useMemo(() => {
@@ -360,9 +360,41 @@ const Processual: React.FC = () => {
     }));
   };
 
-  const handleLimparFormulario = () => {
+  const handleLimparFormulario = async () => {
+    if (avaliacaoExistenteDoDia) {
+      if (
+        !confirm(
+          `Esta avaliação de ${formatDateBR(avaliacaoExistenteDoDia.data_avaliacao)} já está salva.\n\nDeseja excluir a avaliação salva e limpar todos os campos? A média processual do aluno será recalculada automaticamente.`
+        )
+      ) {
+        return;
+      }
+
+      setDeletingId(avaliacaoExistenteDoDia.id);
+      try {
+        await excluirAvaliacaoProcessual(avaliacaoExistenteDoDia.id);
+        setRespostas({});
+        setObservacao('');
+        setCenario(
+          especialidadeAtiva && especialidadeAtiva.cenarios.length === 1
+            ? especialidadeAtiva.cenarios[0]
+            : ''
+        );
+        await loadTurmaData();
+        showToast('Avaliação removida e formulário limpo! Média processual recalculada.');
+      } catch (err: any) {
+        showToast(err.message || 'Erro ao limpar/remover avaliação salva.', 'error');
+      } finally {
+        setDeletingId(null);
+      }
+      return;
+    }
+
     setRespostas({});
     setObservacao('');
+    if (especialidadeAtiva && especialidadeAtiva.cenarios.length > 1) {
+      setCenario('');
+    }
   };
 
   // ── 7. Salvar Avaliação Processual ─────────────────────────────────────────
@@ -449,11 +481,22 @@ const Processual: React.FC = () => {
   };
 
   const handleEditarDoHistorico = (av: AvaliacaoProcessual) => {
-    if (canSwitchEspecialidade) {
-      const cfg = resolveEspecialidadeProcessual(av.especialidade);
-      if (cfg) setEspecialidadeOverrideKey(cfg.modeloKey);
+    const cfg = resolveEspecialidadeProcessual(av.especialidade);
+    if (canSwitchEspecialidade && cfg) {
+      setEspecialidadeOverrideKey(cfg.modeloKey);
     }
     setDataAvaliacao(av.data_avaliacao);
+    const nextRespostas: Record<string, NivelAvaliacao> = {};
+    av.itens.forEach((it) => {
+      if (it.key && it.nivel) {
+        nextRespostas[it.key] = it.nivel;
+      }
+    });
+    setRespostas(nextRespostas);
+    setCenario(
+      av.cenario || (cfg && cfg.cenarios.length === 1 ? cfg.cenarios[0] : '')
+    );
+    setObservacao(av.observacao || '');
     setActiveSubTab('avaliar');
   };
 
@@ -961,11 +1004,24 @@ const Processual: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleLimparFormulario}
-                  className="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border hover:bg-muted transition-colors flex items-center gap-1 text-muted-foreground hover:text-foreground"
-                  title="Limpar marcações"
+                  disabled={saving || Boolean(avaliacaoExistenteDoDia && deletingId === avaliacaoExistenteDoDia.id)}
+                  className={`text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1 disabled:opacity-50 ${
+                    avaliacaoExistenteDoDia
+                      ? 'border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30'
+                      : 'border-border text-muted-foreground hover:text-foreground hover:bg-muted'
+                  }`}
+                  title={
+                    avaliacaoExistenteDoDia
+                      ? 'Excluir avaliação salva desta data e limpar campos'
+                      : 'Limpar marcações'
+                  }
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Limpar
+                  {avaliacaoExistenteDoDia && deletingId === avaliacaoExistenteDoDia.id ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  )}
+                  {avaliacaoExistenteDoDia ? 'Limpar avaliação' : 'Limpar'}
                 </button>
               </div>
             </div>
