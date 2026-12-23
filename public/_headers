@@ -9,4 +9,4 @@
 
 /assets/*
   ! Cache-Control
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: private, max-age=31536000, immutable

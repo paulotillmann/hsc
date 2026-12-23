@@ -27,6 +27,7 @@ const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error("Could not find root element to mount to");
 }
+document.documentElement.dataset.hscApp = 'hsc-portal';
 
 const root = ReactDOM.createRoot(rootElement);
 root.render(
