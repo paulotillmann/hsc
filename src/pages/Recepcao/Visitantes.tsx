@@ -156,6 +156,8 @@ export default function Visitantes() {
   }, []);
 
   const loadDataRef = React.useRef<() => void>(() => {});
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
   loadDataRef.current = () => { loadData(); };
 
   // Busca paginada com debounce ao digitar/trocar filtros (sem recriar canal Realtime)
@@ -169,7 +171,7 @@ export default function Visitantes() {
     };
   }, [searchTerm, filterCidade, sortCol, sortAsc, currentPage]);
 
-  // Canal Realtime estável (montado uma única vez, nome único e debounce de 500ms)
+  // Canal Realtime estável (montado uma única vez, filtrado apenas para visitantes não-terceiros)
   useEffect(() => {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let hadDisconnect = false;
@@ -185,7 +187,7 @@ export default function Visitantes() {
       .channel(`visitantes_realtime_${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'visitantes' },
+        { event: '*', schema: 'public', table: 'visitantes', filter: 'terceiro=eq.false' },
         (payload) => {
           if (import.meta.env.DEV) {
             console.debug('[Realtime:visitantes]', payload.eventType);
@@ -204,11 +206,17 @@ export default function Visitantes() {
 
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
+      abortControllerRef.current?.abort();
       supabase.removeChannel(channel);
     };
   }, []);
 
   const loadData = async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const currentRequestId = ++requestIdRef.current;
+
     setLoading(true);
     try {
       const result = await listarVisitantes({ 
@@ -217,14 +225,21 @@ export default function Visitantes() {
         page: currentPage, 
         perPage: itemsPerPage, 
         orderBy: sortCol, 
-        orderAsc: sortAsc 
+        orderAsc: sortAsc,
+        signal: controller.signal,
       });
+      if (currentRequestId !== requestIdRef.current) return;
       setData(result.data);
       setTotalCount(result.count);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || err?.message?.includes('AbortError') || controller.signal.aborted) {
+        return;
+      }
       console.error('Erro ao buscar visitantes', err);
     } finally {
-      setLoading(false);
+      if (currentRequestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -424,12 +439,18 @@ export default function Visitantes() {
                 type="text"
                 placeholder="Pesquisar por nome, CPF ou telefone..."
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setCurrentPage(1);
+                }}
                 className="w-full bg-background border border-border rounded-md pl-9 pr-10 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary transition-all"
               />
               {searchTerm && (
                 <button
-                  onClick={() => setSearchTerm('')}
+                  onClick={() => {
+                    setSearchTerm('');
+                    setCurrentPage(1);
+                  }}
                   className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground hover:text-foreground transition-colors"
                 >
                   <X className="h-4 w-4" />

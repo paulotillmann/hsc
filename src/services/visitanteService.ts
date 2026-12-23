@@ -65,6 +65,9 @@ const BUBBLE_LIMIT = 50; // reduzido para não dar timeout (Failed to fetch)
 // CRUD — Supabase
 // ─────────────────────────────────────────────────────────────────────────────
 
+const VISITANTE_LIST_COLUMNS =
+  'id, nome, documento, cidade, endereco, telefone, foto_url, ativo, bloqueado, motivo_bloqueio, terceiro';
+
 /** Lista todos os visitantes ativos, ordenados por nome */
 export async function listarVisitantes(opts?: {
   busca?: string;
@@ -74,6 +77,7 @@ export async function listarVisitantes(opts?: {
   perPage?: number;
   orderBy?: string;
   orderAsc?: boolean;
+  signal?: AbortSignal;
 }): Promise<{ data: Visitante[]; count: number }> {
   const page = opts?.page ?? 1;
   const perPage = opts?.perPage ?? 50;
@@ -84,7 +88,7 @@ export async function listarVisitantes(opts?: {
 
   // Prioriza RPC otimizada que usa o índice GIN trigram em busca_texto ANTES do ORDER BY,
   // evitando que o planejador do PostgreSQL varra idx_visitantes_nome em ordem alfabética.
-  const { data: rpcData, error: rpcError } = await supabase.rpc('buscar_visitantes', {
+  let rpcQuery = supabase.rpc('buscar_visitantes', {
     p_busca: buscaLimpa,
     p_cidade: cidadeLimpa,
     p_terceiro: opts?.terceiro ?? false,
@@ -94,6 +98,16 @@ export async function listarVisitantes(opts?: {
     p_offset: from,
   });
 
+  if (opts?.signal) {
+    rpcQuery = rpcQuery.abortSignal(opts.signal);
+  }
+
+  const { data: rpcData, error: rpcError } = await rpcQuery;
+
+  if (opts?.signal?.aborted) {
+    throw rpcError ?? new DOMException('Aborted', 'AbortError');
+  }
+
   if (!rpcError && Array.isArray(rpcData)) {
     const rows = rpcData as Array<Visitante & { total_count?: number }>;
     const total = rows.length > 0 ? Number(rows[0].total_count ?? 0) : 0;
@@ -102,9 +116,13 @@ export async function listarVisitantes(opts?: {
   }
 
   // Fallback seguro caso a migration ainda não tenha sido aplicada no ambiente
+  // Sanitiza caracteres reservados do filtro .or() do PostgREST
+  const buscaSanitizada = (buscaLimpa ?? '').replace(/[,()]/g, ' ').replace(/\s+/g, ' ').trim();
+  const temFiltro = buscaSanitizada.length > 0 || Boolean(cidadeLimpa);
+
   let query = supabase
     .from('visitantes')
-    .select('*', { count: 'exact' })
+    .select(VISITANTE_LIST_COLUMNS, { count: temFiltro ? 'exact' : 'estimated' })
     .eq('ativo', true)
     .eq('terceiro', opts?.terceiro ?? false)
     .neq('nome', '')
@@ -112,17 +130,23 @@ export async function listarVisitantes(opts?: {
     .order(opts?.orderBy || 'nome', { ascending: opts?.orderAsc ?? true })
     .range(from, to);
 
-  if (buscaLimpa) {
-    query = query.or(`nome.ilike.%${buscaLimpa}%,documento.ilike.%${buscaLimpa}%,telefone.ilike.%${buscaLimpa}%`);
+  if (buscaSanitizada.length > 0) {
+    query = query.or(
+      `nome.ilike.%${buscaSanitizada}%,documento.ilike.%${buscaSanitizada}%,telefone.ilike.%${buscaSanitizada}%`
+    );
   }
 
   if (cidadeLimpa) {
     query = query.eq('cidade', cidadeLimpa);
   }
 
+  if (opts?.signal) {
+    query = query.abortSignal(opts.signal);
+  }
+
   const { data, error, count } = await query;
   if (error) throw error;
-  return { data: data as Visitante[], count: count ?? 0 };
+  return { data: (data ?? []) as Visitante[], count: count ?? 0 };
 }
 
 // Cache em memória (TTL de 10 minutos) + deduplicação de chamadas concorrentes para cidades
