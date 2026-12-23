@@ -211,6 +211,17 @@ const getDefaultModules = (isAdmin: boolean): Module[] => {
         updated_at: new Date().toISOString(),
       },
       {
+        id: 'm-internato-processual',
+        name: 'Processual',
+        slug: 'internato-processual',
+        icon: 'ClipboardCheck',
+        is_active: true,
+        sort_order: 42,
+        is_system: false,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      {
         id: 'm-configuracoes',
         name: 'Configurações',
         slug: 'configuracoes',
