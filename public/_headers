@@ -5,12 +5,8 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
   Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://www.youtube.com https://s.ytimg.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://n8n-n8n.7woir1.easypanel.host https://n8n.technocode.site https://hsc.santacasaaraguari.org.br https://cloudflareinsights.com; frame-src 'self' blob: https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'
-
-/
-  Cache-Control: no-cache, no-store, must-revalidate
-
-/index.html
   Cache-Control: no-cache, no-store, must-revalidate
 
 /assets/*
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable

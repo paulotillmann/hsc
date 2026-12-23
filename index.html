@@ -10,6 +10,47 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+  <!-- Guarda precoce no <head>: captura erro de CSS/JS em /assets/ antes do boot e verifica integridade do CSS após deploy -->
+  <script>
+    (function () {
+      function recoverFromStaleAssets() {
+        try {
+          var key = 'hsc_boot_chunk_reload_ts';
+          var last = Number(sessionStorage.getItem(key) || '0');
+          if (Date.now() - last > 30000) {
+            sessionStorage.setItem(key, String(Date.now()));
+            var params = new URLSearchParams(window.location.search);
+            params.set('_v', String(Date.now()));
+            window.location.replace(window.location.pathname + '?' + params.toString() + window.location.hash);
+          }
+        } catch (_) {}
+      }
+
+      window.addEventListener('error', function (e) {
+        var target = e && e.target;
+        if (!target) return;
+        var url = target.src || target.href || '';
+        if ((target.tagName === 'SCRIPT' || target.tagName === 'LINK') && url.indexOf('/assets/') !== -1) {
+          recoverFromStaleAssets();
+        }
+      }, true);
+
+      window.addEventListener('load', function () {
+        try {
+          var links = document.querySelectorAll('link[rel="stylesheet"][href*="/assets/"]');
+          if (!links.length) return;
+          for (var i = 0; i < links.length; i++) {
+            var sheet = links[i].sheet;
+            if (!sheet || !sheet.cssRules || sheet.cssRules.length === 0) {
+              recoverFromStaleAssets();
+              return;
+            }
+          }
+        } catch (_) {}
+      });
+    })();
+  </script>
 </head>
 
 <body>
@@ -30,23 +71,6 @@
         document.documentElement.classList.remove('dark');
       }
     } catch (_) {}
-
-    // Recuperação automática (com proteção anti-loop) se um chunk em /assets/ falhar no boot após deploy
-    window.addEventListener('error', function (e) {
-      var target = e && e.target;
-      if (!target) return;
-      var url = target.src || target.href || '';
-      if ((target.tagName === 'SCRIPT' || target.tagName === 'LINK') && url.indexOf('/assets/') !== -1) {
-        try {
-          var key = 'hsc_boot_chunk_reload_ts';
-          var last = Number(sessionStorage.getItem(key) || '0');
-          if (Date.now() - last > 30000) {
-            sessionStorage.setItem(key, String(Date.now()));
-            window.location.reload();
-          }
-        } catch (_) {}
-      }
-    }, true);
   </script>
 </body>
 
