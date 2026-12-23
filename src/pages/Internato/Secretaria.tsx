@@ -8,11 +8,14 @@ import {
 } from 'lucide-react';
 import { 
   fetchProfessores, 
+  fetchPortalUsersInternato,
   criarProfessor, 
   atualizarProfessor, 
   excluirProfessor,
-  Professor 
+  Professor,
+  PortalUserOption
 } from '../../services/internatoAgendaService';
+import { ESPECIALIDADES_PROCESSUAL } from '../../config/internatoProcessualConfig';
 
 interface Turma {
   id: string;
@@ -28,6 +31,7 @@ interface Aluno {
   email: string | null;
   matricula: string | null;
   grupo?: string | null;
+  subgrupo?: string | null;
   internato_turma_alunos?: {
     turma_id: string;
     internato_turmas: {
@@ -108,6 +112,33 @@ const getGrupoLabel = (periodo: string, grupo: string | null) => {
   return `Grupo ${grupo}`;
 };
 
+const getSubgruposPorClinica = (
+  periodo: string,
+  grupo: string | null | undefined,
+  subgrupoAtual?: string | null
+): string[] => {
+  const cleanPeriodo = (periodo || '').toLowerCase();
+  let opcoes: string[] = ['A', 'B', 'C', 'D', 'E'];
+
+  if (cleanPeriodo.includes('12º') || cleanPeriodo.includes('12')) {
+    // 12º Período: Saúde Mental e Urgência e Emergência possuem 4 grupos (A, B, C, D)
+    opcoes = ['A', 'B', 'C', 'D'];
+  } else if (cleanPeriodo.includes('10º') || cleanPeriodo.includes('10')) {
+    // 10º Período: G.O. (A) possui 4 grupos (A-D); Pediatria (B) possui 5 grupos (A-E)
+    opcoes = grupo === 'A' ? ['A', 'B', 'C', 'D'] : ['A', 'B', 'C', 'D', 'E'];
+  } else if (cleanPeriodo.includes('11º') || cleanPeriodo.includes('11')) {
+    // 11º Período: Clínica Médica (A) e Cirurgia (B) possuem 5 grupos (A-E)
+    opcoes = ['A', 'B', 'C', 'D', 'E'];
+  }
+
+  // Preserva visualmente o grupo atual caso o aluno tenha rodado de uma clínica de 5 grupos para uma de 4
+  if (subgrupoAtual && !opcoes.includes(subgrupoAtual)) {
+    return [...opcoes, subgrupoAtual];
+  }
+
+  return opcoes;
+};
+
 interface Presenca {
   aluno_id: string;
   status: 'presente' | 'ausente' | 'justificado';
@@ -131,12 +162,13 @@ const Secretaria: React.FC = () => {
 
   // Estados de Professores
   const [professores, setProfessores] = useState<Professor[]>([]);
+  const [portalUsers, setPortalUsers] = useState<PortalUserOption[]>([]);
   const [loadingProfessores, setLoadingProfessores] = useState(false);
   const [searchTermProfessores, setSearchTermProfessores] = useState('');
   const [showProfessorModal, setShowProfessorModal] = useState(false);
   const [showEditProfessorModal, setShowEditProfessorModal] = useState(false);
-  const [professorForm, setProfessorForm] = useState({ nome: '', email: '', especialidade: '' });
-  const [editProfessorForm, setEditProfessorForm] = useState({ id: '', nome: '', email: '', especialidade: '' });
+  const [professorForm, setProfessorForm] = useState({ nome: '', email: '', especialidade: '', user_id: '' });
+  const [editProfessorForm, setEditProfessorForm] = useState({ id: '', nome: '', email: '', especialidade: '', user_id: '' });
   // Estados de dados
   const [turmas, setTurmas] = useState<Turma[]>([]);
   const [alunos, setAlunos] = useState<Aluno[]>([]);
@@ -175,6 +207,7 @@ const Secretaria: React.FC = () => {
   const [searchTermTurmas, setSearchTermTurmas] = useState('');
   const [mostrarArquivadas, setMostrarArquivadas] = useState(false);
   const [filtroClinicaTurma, setFiltroClinicaTurma] = useState<string | null>(null);
+  const [filtroSubgrupoTurma, setFiltroSubgrupoTurma] = useState<string | null>(null);
 
   // Ficha do Aluno (Master-Detail)
   const [selectedFichaAluno, setSelectedFichaAluno] = useState<Aluno | null>(null);
@@ -224,6 +257,7 @@ const Secretaria: React.FC = () => {
     fetchAlunos();
     fetchAtestados();
     fetchProfessoresData();
+    fetchPortalUsersInternato().then(setPortalUsers);
   }, []);
 
   useEffect(() => {
@@ -291,10 +325,15 @@ const Secretaria: React.FC = () => {
     if (!professorForm.nome) return;
 
     try {
-      const res = await criarProfessor(professorForm.nome, professorForm.email || null, professorForm.especialidade || null);
+      const res = await criarProfessor(
+        professorForm.nome,
+        professorForm.email || null,
+        professorForm.especialidade || null,
+        professorForm.user_id || null
+      );
       if (res.success) {
         showToast('Professor cadastrado com sucesso!');
-        setProfessorForm({ nome: '', email: '', especialidade: '' });
+        setProfessorForm({ nome: '', email: '', especialidade: '', user_id: '' });
         setShowProfessorModal(false);
         fetchProfessoresData();
       } else {
@@ -310,7 +349,13 @@ const Secretaria: React.FC = () => {
     if (!editProfessorForm.id || !editProfessorForm.nome) return;
 
     try {
-      const res = await atualizarProfessor(editProfessorForm.id, editProfessorForm.nome, editProfessorForm.email || null, editProfessorForm.especialidade || null);
+      const res = await atualizarProfessor(
+        editProfessorForm.id,
+        editProfessorForm.nome,
+        editProfessorForm.email || null,
+        editProfessorForm.especialidade || null,
+        editProfessorForm.user_id || null
+      );
       if (res.success) {
         showToast('Professor atualizado com sucesso!');
         setShowEditProfessorModal(false);
@@ -427,15 +472,19 @@ const Secretaria: React.FC = () => {
     }
   };
 
-  const handleVerDetalhesTurma = async (turma: Turma) => {
+  const handleVerDetalhesTurma = async (turma: Turma, preserveFilters = false) => {
     setSelectedTurma(turma);
-    setFiltroClinicaTurma(null);
+    if (!preserveFilters) {
+      setFiltroClinicaTurma(null);
+      setFiltroSubgrupoTurma(null);
+    }
     try {
       const { data, error } = await supabase
         .from('internato_turma_alunos')
         .select(`
           aluno_id,
           grupo,
+          subgrupo,
           internato_alunos (*)
         `)
         .eq('turma_id', turma.id);
@@ -445,7 +494,8 @@ const Secretaria: React.FC = () => {
       const turmaAlunos = data
         .map((d: any) => ({
           ...d.internato_alunos,
-          grupo: d.grupo
+          grupo: d.grupo,
+          subgrupo: d.subgrupo ?? null
         }))
         .filter((a: any) => a !== null) as Aluno[];
 
@@ -468,7 +518,24 @@ const Secretaria: React.FC = () => {
 
       if (error) throw error;
       showToast('Clínica do aluno atualizada!');
-      handleVerDetalhesTurma(selectedTurma);
+      handleVerDetalhesTurma(selectedTurma, true);
+    } catch (error: any) {
+      showToast(error.message || 'Erro ao atualizar clínica do aluno', 'error');
+    }
+  };
+
+  const handleUpdateAlunoSubgrupo = async (alunoId: string, novoSubgrupo: string | null) => {
+    if (!selectedTurma) return;
+    try {
+      const { error } = await supabase
+        .from('internato_turma_alunos')
+        .update({ subgrupo: novoSubgrupo || null })
+        .eq('turma_id', selectedTurma.id)
+        .eq('aluno_id', alunoId);
+
+      if (error) throw error;
+      showToast('Grupo do aluno atualizado!');
+      handleVerDetalhesTurma(selectedTurma, true);
     } catch (error: any) {
       showToast(error.message || 'Erro ao atualizar grupo do aluno', 'error');
     }
@@ -485,7 +552,7 @@ const Secretaria: React.FC = () => {
       return;
     }
 
-    if (!confirm(`Deseja realmente rodar a turma "${selectedTurma.nome}"?\n\nIsso inverterá a clínica atual de todos os ${countA + countB} alunos que possuem clínica definida.`)) {
+    if (!confirm(`Deseja realmente rodar a turma "${selectedTurma.nome}"?\n\nIsso inverterá a clínica atual de todos os ${countA + countB} alunos que possuem clínica definida. Os grupos (A–E) permanecerão os mesmos.`)) {
       return;
     }
 
@@ -496,7 +563,8 @@ const Secretaria: React.FC = () => {
         .map(aluno => ({
           turma_id: selectedTurma.id,
           aluno_id: aluno.id,
-          grupo: aluno.grupo === 'A' ? 'B' : 'A'
+          grupo: aluno.grupo === 'A' ? 'B' : 'A',
+          subgrupo: aluno.subgrupo ?? null
         }));
 
       const { error } = await supabase
@@ -506,7 +574,7 @@ const Secretaria: React.FC = () => {
       if (error) throw error;
       
       showToast('Rotação da turma realizada com sucesso!');
-      handleVerDetalhesTurma(selectedTurma);
+      handleVerDetalhesTurma(selectedTurma, true);
     } catch (error: any) {
       showToast(error.message || 'Erro ao realizar rotação da turma', 'error');
     } finally {
@@ -735,7 +803,7 @@ const Secretaria: React.FC = () => {
         supabase.from('internato_atestados').select('*').eq('aluno_id', alunoId).order('created_at', { ascending: false }),
         supabase.from('internato_reposicoes').select('*, internato_turmas(nome, periodo)').eq('aluno_id', alunoId).order('created_at', { ascending: false }),
         supabase.from('internato_presencas').select('status').eq('aluno_id', alunoId),
-        supabase.from('internato_turma_alunos').select('grupo, internato_turmas(id, nome, periodo, ativa)').eq('aluno_id', alunoId)
+        supabase.from('internato_turma_alunos').select('grupo, subgrupo, internato_turmas(id, nome, periodo, ativa)').eq('aluno_id', alunoId)
       ]);
 
       if (notasRes.error) throw notasRes.error;
@@ -940,6 +1008,7 @@ const Secretaria: React.FC = () => {
         .select(`
           aluno_id,
           grupo,
+          subgrupo,
           internato_alunos (*)
         `)
         .eq('turma_id', presencaTurmaId);
@@ -949,7 +1018,8 @@ const Secretaria: React.FC = () => {
       const loadedAlunos = taData
         .map((d: any) => ({
           ...d.internato_alunos,
-          grupo: d.grupo
+          grupo: d.grupo,
+          subgrupo: d.subgrupo ?? null
         }))
         .filter((a: any) => a !== null) as Aluno[];
 
@@ -1151,10 +1221,10 @@ const Secretaria: React.FC = () => {
         
         {/* ABA: TURMAS */}
         {activeTab === 'turmas' && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             
             {/* Lista de Turmas */}
-            <div className="lg:col-span-2 flex flex-col gap-3 max-h-[calc(100vh-16rem)] overflow-y-auto pr-1">
+            <div className="lg:col-span-7 flex flex-col gap-3 max-h-[calc(100vh-16rem)] overflow-y-auto pr-1">
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                 <div className="relative flex-1">
                   <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
@@ -1222,7 +1292,7 @@ const Secretaria: React.FC = () => {
             </div>
 
             {/* Painel de Detalhes da Turma Selecionada */}
-            <div className="bg-card border rounded-xl p-4 flex flex-col gap-3 shadow-sm h-[calc(100vh-16rem)] min-h-[400px]">
+            <div className="lg:col-span-5 bg-card border rounded-xl p-4 flex flex-col gap-3 shadow-sm h-[calc(100vh-16rem)] min-h-[400px]">
               {selectedTurma ? (
                 <>
                   <div className="border-b border-border pb-3 flex flex-col gap-2">
@@ -1332,72 +1402,167 @@ const Secretaria: React.FC = () => {
                               Sem Clínica: {selectedTurmaAlunos.filter(a => !a.grupo).length}
                             </button>
                           )}
-                          {filtroClinicaTurma && (
+                          {(filtroClinicaTurma || filtroSubgrupoTurma) && (
                             <button
                               type="button"
-                              onClick={() => setFiltroClinicaTurma(null)}
+                              onClick={() => {
+                                setFiltroClinicaTurma(null);
+                                setFiltroSubgrupoTurma(null);
+                              }}
                               className="text-[10px] text-muted-foreground hover:text-foreground underline ml-1"
                             >
-                              Limpar Filtro
+                              Limpar Filtros
                             </button>
                           )}
                         </div>
                       )}
+                      {selectedTurma && selectedTurmaAlunos.length > 0 && (() => {
+                        const alunosDaClinicaFiltrada = selectedTurmaAlunos.filter(aluno => {
+                          if (!filtroClinicaTurma) return true;
+                          if (filtroClinicaTurma === 'A') return aluno.grupo === 'A';
+                          if (filtroClinicaTurma === 'B') return aluno.grupo === 'B';
+                          if (filtroClinicaTurma === 'sem_clinica') return !aluno.grupo;
+                          return true;
+                        });
+                        const subgruposDisponiveis = getSubgruposPorClinica(
+                          selectedTurma.periodo,
+                          filtroClinicaTurma === 'A' || filtroClinicaTurma === 'B' ? filtroClinicaTurma : null
+                        );
+                        // Garante que qualquer subgrupo existente (ex: E após rotação) apareça nos filtros
+                        const subgruposPresentes = Array.from(
+                          new Set([
+                            ...subgruposDisponiveis,
+                            ...alunosDaClinicaFiltrada.map(a => a.subgrupo).filter((s): s is string => Boolean(s))
+                          ])
+                        );
+                        const semSubgrupoCount = alunosDaClinicaFiltrada.filter(a => !a.subgrupo).length;
+
+                        return (
+                          <div className="flex items-center flex-wrap gap-1">
+                            {subgruposPresentes.map(sg => {
+                              const count = alunosDaClinicaFiltrada.filter(a => a.subgrupo === sg).length;
+                              return (
+                                <button
+                                  key={sg}
+                                  type="button"
+                                  onClick={() => setFiltroSubgrupoTurma(filtroSubgrupoTurma === sg ? null : sg)}
+                                  className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border transition-all ${
+                                    filtroSubgrupoTurma === sg
+                                      ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                                      : 'bg-indigo-500/10 border-transparent text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20'
+                                  }`}
+                                  title={`Filtrar por Grupo ${sg}`}
+                                >
+                                  Grupo {sg}: {count}
+                                </button>
+                              );
+                            })}
+                            {semSubgrupoCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setFiltroSubgrupoTurma(filtroSubgrupoTurma === 'sem_grupo' ? null : 'sem_grupo')}
+                                className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border transition-all ${
+                                  filtroSubgrupoTurma === 'sem_grupo'
+                                    ? 'bg-slate-700 border-slate-700 text-slate-100 shadow-xs dark:bg-slate-600 dark:border-slate-600'
+                                    : 'bg-slate-200/80 border-transparent text-slate-600 dark:bg-slate-800 dark:text-slate-400 hover:bg-slate-300 dark:hover:bg-slate-700'
+                                }`}
+                                title="Filtrar por alunos sem grupo"
+                              >
+                                Sem Grupo: {semSubgrupoCount}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                     {selectedTurmaAlunos.length > 0 ? (
                       <div className="flex flex-col gap-2">
                         {selectedTurmaAlunos
                           .filter(aluno => {
-                            if (!filtroClinicaTurma) return true;
-                            if (filtroClinicaTurma === 'A') return aluno.grupo === 'A';
-                            if (filtroClinicaTurma === 'B') return aluno.grupo === 'B';
-                            if (filtroClinicaTurma === 'sem_clinica') return !aluno.grupo;
+                            if (filtroClinicaTurma === 'A' && aluno.grupo !== 'A') return false;
+                            if (filtroClinicaTurma === 'B' && aluno.grupo !== 'B') return false;
+                            if (filtroClinicaTurma === 'sem_clinica' && aluno.grupo) return false;
+
+                            if (filtroSubgrupoTurma === 'sem_grupo' && aluno.subgrupo) return false;
+                            if (filtroSubgrupoTurma && filtroSubgrupoTurma !== 'sem_grupo' && aluno.subgrupo !== filtroSubgrupoTurma) return false;
                             return true;
                           })
-                          .map(aluno => (
-                          <div 
-                            key={aluno.id}
-                            className="p-3 bg-slate-50 dark:bg-slate-900 border border-border/40 rounded-lg flex items-center justify-between hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors group"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">{aluno.nome}</p>
-                              <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                                <p className="text-xs text-muted-foreground truncate">{aluno.matricula || 'Sem matrícula'}</p>
-                                {aluno.grupo ? (
-                                  <span className="text-[10px] font-bold px-1.5 py-0.2 bg-primary/10 text-primary rounded-sm uppercase">
-                                    {selectedTurma ? getGrupoLabel(selectedTurma.periodo, aluno.grupo) : `Grupo ${aluno.grupo}`}
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] font-medium px-1.5 py-0.2 bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 rounded-sm">
-                                    Sem Clínica
-                                  </span>
-                                )}
+                          .map(aluno => {
+                            const subgrupoOptions = getSubgruposPorClinica(
+                              selectedTurma.periodo,
+                              aluno.grupo,
+                              aluno.subgrupo
+                            );
+
+                            return (
+                              <div 
+                                key={aluno.id}
+                                className="p-3 bg-slate-50 dark:bg-slate-900 border border-border/40 rounded-lg flex items-center justify-between gap-2 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors group"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate" title={aluno.nome}>{aluno.nome}</p>
+                                  <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                    <p className="text-xs text-muted-foreground truncate">{aluno.matricula || 'Sem matrícula'}</p>
+                                    {aluno.grupo ? (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.2 bg-primary/10 text-primary rounded-sm uppercase">
+                                        {selectedTurma ? getGrupoLabel(selectedTurma.periodo, aluno.grupo) : `Grupo ${aluno.grupo}`}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] font-medium px-1.5 py-0.2 bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 rounded-sm">
+                                        Sem Clínica
+                                      </span>
+                                    )}
+                                    {aluno.subgrupo && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.2 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 rounded-sm uppercase">
+                                        Grupo {aluno.subgrupo}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <select
+                                    value={aluno.grupo || ''}
+                                    disabled={!selectedTurma.ativa}
+                                    onChange={(e) => handleUpdateAlunoGrupo(aluno.id, e.target.value || null)}
+                                    aria-label={`Clínica de ${aluno.nome}`}
+                                    title="Selecionar clínica do aluno"
+                                    className="w-[118px] text-xs border rounded px-1.5 py-1 bg-card text-foreground focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
+                                  >
+                                    <option value="">Sem Clínica</option>
+                                    <option value="A">
+                                      {selectedTurma ? getGrupoLabel(selectedTurma.periodo, 'A') : 'Grupo A'}
+                                    </option>
+                                    <option value="B">
+                                      {selectedTurma ? getGrupoLabel(selectedTurma.periodo, 'B') : 'Grupo B'}
+                                    </option>
+                                  </select>
+                                  <select
+                                    value={aluno.subgrupo || ''}
+                                    disabled={!selectedTurma.ativa}
+                                    onChange={(e) => handleUpdateAlunoSubgrupo(aluno.id, e.target.value || null)}
+                                    aria-label={`Grupo de ${aluno.nome}`}
+                                    title="Selecionar grupo do aluno na especialidade"
+                                    className="w-[84px] text-xs border rounded px-1.5 py-1 bg-card text-foreground focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-50"
+                                  >
+                                    <option value="">Sem Grupo</option>
+                                    {subgrupoOptions.map(sg => (
+                                      <option key={sg} value={sg}>
+                                        Grupo {sg}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button 
+                                    onClick={() => handleDesvincularAluno(aluno.id)}
+                                    className="text-muted-foreground hover:text-rose-600 p-1.5 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/20 opacity-0 group-hover:opacity-100 transition-all shrink-0"
+                                    title="Desvincular Aluno"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                </div>
                               </div>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <select
-                                value={aluno.grupo || ''}
-                                onChange={(e) => handleUpdateAlunoGrupo(aluno.id, e.target.value || null)}
-                                className="text-xs border rounded px-1.5 py-0.5 bg-card text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary max-w-[150px]"
-                              >
-                                <option value="">Sem Clínica</option>
-                                <option value="A">
-                                  {selectedTurma ? getGrupoLabel(selectedTurma.periodo, 'A') : 'Grupo A'}
-                                </option>
-                                <option value="B">
-                                  {selectedTurma ? getGrupoLabel(selectedTurma.periodo, 'B') : 'Grupo B'}
-                                </option>
-                              </select>
-                              <button 
-                                onClick={() => handleDesvincularAluno(aluno.id)}
-                                className="text-muted-foreground hover:text-rose-600 p-1.5 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/20 opacity-0 group-hover:opacity-100 transition-all"
-                                title="Desvincular Aluno"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                            );
+                          })}
                       </div>
                     ) : (
                       <div className="p-8 text-center text-muted-foreground text-sm border border-dashed rounded-lg mt-2">
@@ -1512,10 +1677,19 @@ const Secretaria: React.FC = () => {
                             <div key={idx} className="p-2 rounded bg-slate-50 dark:bg-slate-900 border text-xs">
                               <p className="font-semibold text-slate-800 dark:text-slate-200">{t.internato_turmas?.nome}</p>
                               <p className="text-[10px] text-muted-foreground mt-0.5">Período: {t.internato_turmas?.periodo}</p>
-                              {t.grupo && (
-                                <span className="mt-1 text-[9px] font-bold px-1 py-0.2 bg-primary/10 text-primary rounded-sm uppercase inline-block">
-                                  {getGrupoLabel(t.internato_turmas?.periodo, t.grupo)}
-                                </span>
+                              {(t.grupo || t.subgrupo) && (
+                                <div className="mt-1 flex items-center flex-wrap gap-1">
+                                  {t.grupo && (
+                                    <span className="text-[9px] font-bold px-1 py-0.2 bg-primary/10 text-primary rounded-sm uppercase inline-block">
+                                      {getGrupoLabel(t.internato_turmas?.periodo, t.grupo)}
+                                    </span>
+                                  )}
+                                  {t.subgrupo && (
+                                    <span className="text-[9px] font-bold px-1 py-0.2 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 rounded-sm uppercase inline-block">
+                                      Grupo {t.subgrupo}
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </div>
                           ))}
@@ -2137,6 +2311,11 @@ const Secretaria: React.FC = () => {
                                 })()}
                               </span>
                             )}
+                            {aluno.subgrupo && (
+                              <span className="text-[9px] font-extrabold px-1.5 py-0.2 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 rounded-sm uppercase">
+                                Grupo {aluno.subgrupo}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-muted-foreground mt-0.5">Matrícula: {aluno.matricula || 'Sem matrícula'}</p>
                         </div>
@@ -2297,13 +2476,14 @@ const Secretaria: React.FC = () => {
                     <th className="px-6 py-3.5">Nome</th>
                     <th className="px-6 py-3.5">E-mail</th>
                     <th className="px-6 py-3.5">Especialidade</th>
+                    <th className="px-6 py-3.5">Acesso ao Portal</th>
                     <th className="px-6 py-3.5 text-center">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border font-medium">
                   {loadingProfessores ? (
                     <tr>
-                      <td colSpan={4} className="px-6 py-10 text-center text-muted-foreground border-none">
+                      <td colSpan={5} className="px-6 py-10 text-center text-muted-foreground border-none">
                         <div className="flex items-center justify-center gap-2">
                           <RefreshCw className="h-4 w-4 animate-spin text-primary" />
                           <span>Carregando professores...</span>
@@ -2321,16 +2501,36 @@ const Secretaria: React.FC = () => {
                         (p.email && p.email.toLowerCase().includes(searchTermProfessores.toLowerCase())) ||
                         (p.especialidade && p.especialidade.toLowerCase().includes(searchTermProfessores.toLowerCase()))
                       )
-                      .map(prof => (
+                      .map(prof => {
+                        const linkedUser = portalUsers.find(u => u.id === prof.user_id);
+                        return (
                         <tr key={prof.id} className="hover:bg-muted/40 transition-colors">
                           <td className="px-6 py-3 text-slate-800 dark:text-slate-200 font-bold">{prof.nome}</td>
                           <td className="px-6 py-3 text-muted-foreground">{prof.email || 'Não informado'}</td>
                           <td className="px-6 py-3 text-slate-700 dark:text-slate-300">{prof.especialidade || 'Não informada'}</td>
+                          <td className="px-6 py-3">
+                            {prof.user_id ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                                <CheckCircle2 className="h-3 w-3" />
+                                {linkedUser?.full_name || linkedUser?.email || 'Vinculado'}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-800 text-muted-foreground">
+                                Sem vínculo
+                              </span>
+                            )}
+                          </td>
                           <td className="px-6 py-3 text-center">
                             <div className="flex justify-center items-center gap-2">
                               <button 
                                 onClick={() => {
-                                  setEditProfessorForm({ id: prof.id, nome: prof.nome, email: prof.email || '', especialidade: prof.especialidade || '' });
+                                  setEditProfessorForm({
+                                    id: prof.id,
+                                    nome: prof.nome,
+                                    email: prof.email || '',
+                                    especialidade: prof.especialidade || '',
+                                    user_id: prof.user_id || ''
+                                  });
                                   setShowEditProfessorModal(true);
                                 }}
                                 className="text-muted-foreground hover:text-primary p-1.5 rounded-lg hover:bg-primary/10 transition-all"
@@ -2348,10 +2548,11 @@ const Secretaria: React.FC = () => {
                             </div>
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                   ) : (
                     <tr>
-                      <td colSpan={4} className="px-6 py-10 text-center text-muted-foreground border-none">
+                      <td colSpan={5} className="px-6 py-10 text-center text-muted-foreground border-none">
                         Nenhum professor encontrado.
                       </td>
                     </tr>
@@ -2860,13 +3061,48 @@ const Secretaria: React.FC = () => {
 
               <div>
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5 block">Especialidade / Clínica</label>
-                <input 
-                  type="text"
-                  placeholder="Ex: Ginecologia e Obstetrícia, Pediatria..."
+                <select
                   value={professorForm.especialidade}
                   onChange={e => setProfessorForm(prev => ({ ...prev, especialidade: e.target.value }))}
-                  className="w-full border rounded-lg px-3 py-2 bg-card text-sm focus:outline-none focus:ring-1 focus:ring-primary"
-                />
+                  className="w-full border rounded-lg px-3 py-2 bg-card text-sm focus:outline-none focus:ring-1 focus:ring-primary font-medium"
+                >
+                  <option value="">Selecione a especialidade...</option>
+                  {ESPECIALIDADES_PROCESSUAL.map(esp => (
+                    <option key={esp.modeloKey} value={esp.especialidade}>
+                      {esp.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5 block">
+                  Usuário do Portal (Login do Médico)
+                </label>
+                <select
+                  value={professorForm.user_id}
+                  onChange={e => {
+                    const selectedId = e.target.value;
+                    const userObj = portalUsers.find(u => u.id === selectedId);
+                    setProfessorForm(prev => ({
+                      ...prev,
+                      user_id: selectedId,
+                      nome: prev.nome || userObj?.full_name || '',
+                      email: prev.email || userObj?.email || ''
+                    }));
+                  }}
+                  className="w-full border rounded-lg px-3 py-2 bg-card text-sm focus:outline-none focus:ring-1 focus:ring-primary font-medium"
+                >
+                  <option value="">Sem vínculo de login...</option>
+                  {portalUsers.map(u => (
+                    <option key={u.id} value={u.id}>
+                      {u.full_name ? `${u.full_name} (${u.email || 'sem e-mail'})` : u.email || u.id}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Usado no módulo Processual para identificar automaticamente a especialidade e turma do médico logado.
+                </p>
               </div>
 
               <div className="flex justify-end gap-2 border-t pt-4 mt-2">
@@ -2925,13 +3161,45 @@ const Secretaria: React.FC = () => {
 
               <div>
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5 block">Especialidade / Clínica</label>
-                <input 
-                  type="text"
-                  placeholder="Ex: Ginecologia e Obstetrícia, Pediatria..."
+                <select
                   value={editProfessorForm.especialidade}
                   onChange={e => setEditProfessorForm(prev => ({ ...prev, especialidade: e.target.value }))}
-                  className="w-full border rounded-lg px-3 py-2 bg-card text-sm focus:outline-none focus:ring-1 focus:ring-primary"
-                />
+                  className="w-full border rounded-lg px-3 py-2 bg-card text-sm focus:outline-none focus:ring-1 focus:ring-primary font-medium"
+                >
+                  <option value="">Selecione a especialidade...</option>
+                  {editProfessorForm.especialidade &&
+                    !ESPECIALIDADES_PROCESSUAL.some(esp => esp.especialidade === editProfessorForm.especialidade) && (
+                      <option value={editProfessorForm.especialidade}>
+                        {editProfessorForm.especialidade} (cadastro atual)
+                      </option>
+                    )}
+                  {ESPECIALIDADES_PROCESSUAL.map(esp => (
+                    <option key={esp.modeloKey} value={esp.especialidade}>
+                      {esp.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5 block">
+                  Usuário do Portal (Login do Médico)
+                </label>
+                <select
+                  value={editProfessorForm.user_id}
+                  onChange={e => setEditProfessorForm(prev => ({ ...prev, user_id: e.target.value }))}
+                  className="w-full border rounded-lg px-3 py-2 bg-card text-sm focus:outline-none focus:ring-1 focus:ring-primary font-medium"
+                >
+                  <option value="">Sem vínculo de login...</option>
+                  {portalUsers.map(u => (
+                    <option key={u.id} value={u.id}>
+                      {u.full_name ? `${u.full_name} (${u.email || 'sem e-mail'})` : u.email || u.id}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Usado no módulo Processual para identificar automaticamente a especialidade e turma do médico logado.
+                </p>
               </div>
 
               <div className="flex justify-end gap-2 border-t pt-4 mt-2">

@@ -31,6 +31,7 @@ export const pageRegistry: Record<string, React.LazyExoticComponent<React.Compon
   'internato-secretaria': lazy(() => import('../pages/Internato/Secretaria')),
   'internato-notas': lazy(() => import('../pages/Internato/Notas')),
   'internato-agenda': lazy(() => import('../pages/Internato/Agenda')),
+  'internato-processual': lazy(() => import('../pages/Internato/Processual')),
   'equipamentos': lazy(() => import('../pages/Equipamentos/index')),
   'financeiro': lazy(() => import('../pages/Financeiro/index')),
   'qualidade': lazy(() => import('../pages/Qualidade/index')),

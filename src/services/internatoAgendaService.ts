@@ -8,8 +8,15 @@ export interface Professor {
   nome: string;
   email: string | null;
   especialidade: string | null;
+  user_id?: string | null;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface PortalUserOption {
+  id: string;
+  full_name: string | null;
+  email: string | null;
 }
 
 export interface AgendaEvent {
@@ -84,10 +91,27 @@ export async function fetchProfessores(): Promise<Professor[]> {
   return (data as Professor[]) || [];
 }
 
-export async function criarProfessor(nome: string, email: string | null, especialidade: string | null) {
+export async function fetchPortalUsersInternato(): Promise<PortalUserOption[]> {
+  const { data, error } = await supabase.rpc('list_internato_portal_users');
+  if (error) {
+    console.warn('Não foi possível carregar usuários do portal via RPC:', error.message);
+    return [];
+  }
+  return (data as PortalUserOption[]) || [];
+}
+
+export async function criarProfessor(
+  nome: string,
+  email: string | null,
+  especialidade: string | null,
+  userId?: string | null
+) {
+  const payload: Record<string, any> = { nome, email, especialidade };
+  if (userId !== undefined) payload.user_id = userId || null;
+
   const { data, error } = await supabase
     .from('internato_professores')
-    .insert({ nome, email, especialidade })
+    .insert(payload)
     .select()
     .single();
 
@@ -95,10 +119,24 @@ export async function criarProfessor(nome: string, email: string | null, especia
   return { success: true, data };
 }
 
-export async function atualizarProfessor(id: string, nome: string, email: string | null, especialidade: string | null) {
+export async function atualizarProfessor(
+  id: string,
+  nome: string,
+  email: string | null,
+  especialidade: string | null,
+  userId?: string | null
+) {
+  const payload: Record<string, any> = {
+    nome,
+    email,
+    especialidade,
+    updated_at: new Date().toISOString(),
+  };
+  if (userId !== undefined) payload.user_id = userId || null;
+
   const { data, error } = await supabase
     .from('internato_professores')
-    .update({ nome, email, especialidade, updated_at: new Date().toISOString() })
+    .update(payload)
     .eq('id', id)
     .select()
     .single();
