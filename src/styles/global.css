@@ -202,3 +202,10 @@
   filter: invert(1);
   cursor: pointer;
 }
+
+/* Garante largura mínima estável no root da aplicação */
+html,
+body,
+#root {
+  min-height: 100%;
+}
